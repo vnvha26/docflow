@@ -1,4 +1,5 @@
 export const PARSER_VERSION = 'p2';
+export const parserVersion = (ocrEnabled: boolean) => (ocrEnabled ? `${PARSER_VERSION}+ocr2` : PARSER_VERSION);
 export const EXTRACT_REPLY = 'docflow:extract';
 export const MAX_PAGES = 1_000;
 export const MAX_TEXT_CHARS = 2_000_000;
@@ -7,7 +8,7 @@ export const MAX_PREVIEW_CHARS = 100_000_000;
 
 export const UNSUPPORTED_CODES = [
   'NO_TEXT_LAYER', 'EMPTY_TEXT', 'LEGACY_VIETNAMESE_FONT', 'UNREADABLE_TEXT', 'PDF_ENCRYPTED',
-  'FILE_DAMAGED', 'TOO_MANY_PAGES', 'TEXT_TOO_LONG', 'FILE_TOO_COMPLEX', 'IMAGE_NO_TEXT',
+  'FILE_DAMAGED', 'TOO_MANY_PAGES', 'TEXT_TOO_LONG', 'FILE_TOO_COMPLEX', 'IMAGE_NO_TEXT', 'OCR_TOO_MANY_PAGES', 'NO_DOCUMENT_TEXT',
 ] as const;
 export type UnsupportedCode = typeof UNSUPPORTED_CODES[number];
 

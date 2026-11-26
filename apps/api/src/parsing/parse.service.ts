@@ -7,11 +7,12 @@ import { lockUserFiles } from '../database/locks';
 import { PrismaService } from '../database/prisma.service';
 import { ClaimedJob, JobQueue } from '../jobs/job-queue.service';
 import { IMAGE_MIME_TYPES } from '../documents/file-type';
+import { OcrClient, OcrError } from '../ocr/ocr-client';
 import { DocumentUnavailableError, RetentionService } from '../retention/retention.service';
 import { ObjectNotFoundError, ObjectStorage } from '../storage/object-storage';
 import { CHUNKER_VERSION, chunkText } from './chunker';
 import { extractPages, ParserCrashedError } from './text-extract';
-import { assertRawLength, assessText, normalizePages, PARSER_VERSION, ParserFailedError, UnsupportedDocumentError } from './text';
+import { assertRawLength, assessText, normalizePages, parserVersion, ParserFailedError, UnsupportedCode, UnsupportedDocumentError } from './text';
 
 const PARSE_LEASE_SECONDS = 300;
 const STORE_TRANSACTION = { maxWait: 10_000, timeout: 60_000 };
@@ -34,6 +35,7 @@ export class ParseService {
     @Inject(FileVault) private readonly vault: FileVault,
     @Inject(RetentionService) private readonly retention: RetentionService,
     @Inject(JobQueue) private readonly jobs: JobQueue,
+    @Inject(OcrClient) private readonly ocr: OcrClient,
   ) {}
 
   async handle(job: ClaimedJob): Promise<void> {
@@ -65,30 +67,65 @@ export class ParseService {
       return true;
     });
     if (!started) throw new Error('LEASE_LOST');
-    if (IMAGE_MIME_TYPES.includes(version.mimeType)) {
+    const image = IMAGE_MIME_TYPES.includes(version.mimeType);
+    if (image && !this.ocr.enabled) {
       await this.store(target, { kind: 'unsupported', code: 'IMAGE_NO_TEXT' }, job);
       return;
     }
     const file = await this.read(copy.storageKey, copy.encryptionKeyRef, { copyId: copy.id, userId: target.userId }, Number(version.byteSize));
     let outcome: Outcome;
     try {
-      const extracted = await extractPages(version.mimeType, file);
-      assertRawLength(extracted.pages);
-      const { text, pageStarts } = normalizePages(extracted.pages);
-      assessText(text, version.mimeType === 'application/pdf');
-      outcome = { kind: 'parsed', text, pageStarts: extracted.pageCount ? pageStarts : null, pageCount: extracted.pageCount };
+      outcome = image ? await this.recognize(file, 'image', null, job) : await this.extract(file, version.mimeType, job);
     } catch (error) {
       if (error instanceof ParserFailedError || error instanceof ParserCrashedError) {
         this.logger.warn(`Đọc tệp lỗi (version ${target.versionId}, ${version.mimeType}): ${error.detail}`);
       }
-      if (!(error instanceof UnsupportedDocumentError)) throw error;
-      if (error.detail) this.logger.warn(`Không đọc được tệp (version ${target.versionId}, ${error.code}): ${error.detail}`);
-      outcome = { kind: 'unsupported', code: error.code };
+      if (error instanceof OcrError) {
+        this.logger.warn(`OCR lỗi (version ${target.versionId}, ${error.code}): ${error.detail}`);
+        if (error.code !== 'OCR_INVALID_FILE') throw error;
+        outcome = { kind: 'unsupported', code: 'FILE_DAMAGED' };
+      } else {
+        if (!(error instanceof UnsupportedDocumentError)) throw error;
+        if (error.detail) this.logger.warn(`Không đọc được tệp (version ${target.versionId}, ${error.code}): ${error.detail}`);
+        outcome = { kind: 'unsupported', code: error.code };
+      }
     } finally {
       file.fill(0);
     }
     if (!await this.jobs.extend(job, PARSE_LEASE_SECONDS)) throw new Error('LEASE_LOST');
     await this.store(target, outcome, job);
+  }
+
+  private async extract(file: Buffer, mimeType: string, job: ClaimedJob): Promise<Outcome> {
+    const extracted = await extractPages(mimeType, file);
+    assertRawLength(extracted.pages);
+    const { text, pageStarts } = normalizePages(extracted.pages);
+    try {
+      assessText(text, mimeType === 'application/pdf');
+    } catch (error) {
+      if (!(error instanceof UnsupportedDocumentError) || error.code !== 'NO_TEXT_LAYER' || !this.ocr.enabled) throw error;
+      if ((extracted.pageCount ?? 0) > this.ocr.maxPages) throw new UnsupportedDocumentError('OCR_TOO_MANY_PAGES');
+      return this.recognize(file, 'pdf', extracted.pageCount, job);
+    }
+    return { kind: 'parsed', text, pageStarts: extracted.pageCount ? pageStarts : null, pageCount: extracted.pageCount };
+  }
+
+  private async recognize(file: Buffer, input: 'pdf' | 'image', pageCount: number | null, job: ClaimedJob): Promise<Outcome> {
+    if (!await this.jobs.extend(job, PARSE_LEASE_SECONDS)) throw new Error('LEASE_LOST');
+    const pages = await this.ocr.read(file, input);
+    if (input === 'pdf' && pageCount !== null && pages.length !== pageCount) throw new OcrError('OCR_BAD_OUTPUT', 'số trang không khớp');
+    if (pages.every((page) => page.photo)) throw new UnsupportedDocumentError(input === 'pdf' ? 'NO_DOCUMENT_TEXT' : 'IMAGE_NO_TEXT');
+    const texts = pages.map((page) => page.text);
+    assertRawLength(texts);
+    const { text, pageStarts } = normalizePages(texts);
+    const empty: UnsupportedCode = input === 'pdf' ? 'NO_TEXT_LAYER' : 'IMAGE_NO_TEXT';
+    try {
+      assessText(text, false);
+    } catch (error) {
+      if (error instanceof UnsupportedDocumentError && error.code === 'EMPTY_TEXT') throw new UnsupportedDocumentError(empty);
+      throw error;
+    }
+    return { kind: 'parsed', text, pageStarts: pageCount ? pageStarts : null, pageCount };
   }
 
   async markFailed(job: ClaimedJob, code: string): Promise<void> {
@@ -144,7 +181,7 @@ export class ParseService {
       if (outcome.kind === 'unsupported') {
         await transaction.documentVersion.update({
           where: { id: versionId },
-          data: { parseState: 'UNSUPPORTED', parseErrorCode: outcome.code, parserVersion: PARSER_VERSION, pageCount: null, charCount: null },
+          data: { parseState: 'UNSUPPORTED', parseErrorCode: outcome.code, parserVersion: parserVersion(this.ocr.enabled), pageCount: null, charCount: null },
         });
       } else {
         const chunks = chunkText(outcome.text, outcome.pageStarts);
@@ -154,7 +191,7 @@ export class ParseService {
         await transaction.documentVersion.update({
           where: { id: versionId },
           data: {
-            parseState: 'SUCCEEDED', parseErrorCode: null, parserVersion: PARSER_VERSION,
+            parseState: 'SUCCEEDED', parseErrorCode: null, parserVersion: parserVersion(this.ocr.enabled),
             pageCount: outcome.pageCount, charCount: outcome.text.length,
           },
         });

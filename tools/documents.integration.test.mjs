@@ -126,7 +126,7 @@ const childEnv = (port) => ({
   ...process.env, NODE_ENV: 'test', DATABASE_URL: databaseUrl, ...(port ? { PORT: String(port) } : {}), WEB_ORIGIN: origin,
   JWT_SECRET: 'docflow-documents-integration-secret-32-chars', FILE_KEKS: fileKeks,
   S3_ENDPOINT: s3.endpoint, S3_ACCESS_KEY: s3.accessKeyId, S3_SECRET_KEY: s3.secretAccessKey, S3_BUCKET: s3.bucket,
-  ENCRYPTED_QUOTA_MB: '64', WORKER_POLL_MS: '100', WORKER_MAINTENANCE_MS: '400',
+  ENCRYPTED_QUOTA_MB: '64', WORKER_POLL_MS: '100', WORKER_MAINTENANCE_MS: '400', OCR_BASE_URL: '',
 });
 
 function startWorker() {
@@ -1067,7 +1067,7 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
         },
         holds: (...args) => queue.holds(...args),
       };
-      const parser = new ParseService(db, null, null, new RetentionService(db, null), jobs);
+      const parser = new ParseService(db, null, null, new RetentionService(db, null), jobs, { enabled: false });
       await assert.rejects(parser.handle(job), /LEASE_LOST/);
       const version = await db.documentVersion.findFirstOrThrow({ where: { documentId: doc.id } });
       assert.equal(version.parseState, 'PENDING', 'the cancelled job must not mark the version as being read');
@@ -1247,7 +1247,7 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
 
   test('review: a document deleted and restored twice before it was read is still read', async () => {
     const { MaintenanceService } = await compiled('retention/maintenance.service.js');
-    const maintenance = Object.assign(Object.create(MaintenanceService.prototype), { prisma: db });
+    const maintenance = Object.assign(Object.create(MaintenanceService.prototype), { prisma: db, config: { ocr: {} } });
     await stopWorker();
     try {
       const doc = (await upload(users.c, { name: 'xoa-hai-lan.txt', data: text() })).body.document;

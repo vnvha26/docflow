@@ -1,0 +1,5 @@
+gpu-memory-utilization: 0.25
+max-model-len: 16384
+max-num-seqs: 16
+max-num-batched-tokens: 16384
+api-server-count: 1

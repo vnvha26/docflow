@@ -34,6 +34,12 @@ export interface WorkerConfig {
   maintenanceMs: number;
 }
 
+export interface OcrConfig {
+  baseUrl?: string;
+  timeoutMs: number;
+  maxPages: number;
+}
+
 export interface AiConfig {
   baseUrl: string;
   apiKey?: string;
@@ -56,6 +62,7 @@ export interface ApiConfig {
   files: FilesConfig;
   worker: WorkerConfig;
   ai: AiConfig;
+  ocr: OcrConfig;
 }
 
 const KEK_ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
@@ -117,6 +124,22 @@ export function readAiConfig(env: NodeJS.ProcessEnv): AiConfig {
     maxOutputTokens: integer(env.AI_MAX_OUTPUT_TOKENS, 2_048, 'AI_MAX_OUTPUT_TOKENS'),
     extraBody: extraBody as Record<string, unknown>,
   };
+}
+
+export function readOcrConfig(env: NodeJS.ProcessEnv): OcrConfig {
+  const baseUrl = env.OCR_BASE_URL?.trim().replace(/\/+$/, '');
+  if (baseUrl) {
+    try {
+      if (!['http:', 'https:'].includes(new URL(baseUrl).protocol)) throw new Error();
+    } catch {
+      throw new Error('OCR_BASE_URL phải là URL HTTP/HTTPS, ví dụ http://127.0.0.1:8118.');
+    }
+  }
+  const timeoutMs = positiveNumber(env.OCR_TIMEOUT_MS, 240_000, 'OCR_TIMEOUT_MS');
+  const maxPages = positiveNumber(env.OCR_MAX_PAGES, 50, 'OCR_MAX_PAGES');
+  if (!Number.isInteger(timeoutMs) || timeoutMs > 280_000) throw new Error('OCR_TIMEOUT_MS phải là số nguyên dương, tối đa 280000.');
+  if (!Number.isInteger(maxPages) || maxPages > 1_000) throw new Error('OCR_MAX_PAGES phải là số nguyên từ 1 đến 1000.');
+  return { ...(baseUrl ? { baseUrl } : {}), timeoutMs, maxPages };
 }
 
 export function readConfig(env: NodeJS.ProcessEnv): ApiConfig {
@@ -184,6 +207,7 @@ export function readConfig(env: NodeJS.ProcessEnv): ApiConfig {
     files,
     worker,
     ai: readAiConfig(env),
+    ocr: readOcrConfig(env),
   };
 }
 
