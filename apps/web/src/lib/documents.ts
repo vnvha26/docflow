@@ -58,6 +58,8 @@ const problemMessages: Record<string, string> = {
   PDF_ENCRYPTED: 'PDF đang có mật khẩu. Hãy gỡ mật khẩu rồi tải lại.',
   FILE_DAMAGED: 'Tệp bị hỏng hoặc không đúng định dạng nên không đọc được.',
   TOO_MANY_PAGES: 'Tài liệu dài quá 1.000 trang.',
+  OCR_TOO_MANY_PAGES: 'Bản scan quá dài để nhận dạng chữ tự động.',
+  NO_DOCUMENT_TEXT: 'Tệp chỉ có hình ảnh, không có nội dung chữ.',
   TEXT_TOO_LONG: 'Nội dung quá dài (hơn 2 triệu ký tự).',
   FILE_TOO_COMPLEX: 'Tệp quá phức tạp để đọc trong thời gian cho phép.',
   SOURCE_UNAVAILABLE: 'Bản tạm của tệp không còn nên chưa đọc được. Hãy tải lại đúng tệp này để xử lý tiếp.',

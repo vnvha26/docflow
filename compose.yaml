@@ -41,6 +41,52 @@ services:
     volumes:
       - miniodata:/data
 
+  # PaddleOCR-VL (OCR for scans and images). Opt-in: docker compose --profile ocr up -d
+  # vLLM is capped in tools/paddleocr/vlm-server.yaml so Ollama keeps the rest of the GPU.
+  paddleocr-vlm-server:
+    profiles: [ocr]
+    image: ccr-2vdh3abv-pub.cnc.bj.baidubce.com/paddlepaddle/paddleocr-genai-vllm-server:latest-nvidia-gpu-offline
+    command: paddleocr genai_server --model_name PaddleOCR-VL-1.6-0.9B --host 0.0.0.0 --port 8080 --backend vllm --backend_config /home/paddleocr/vlm-server.yaml
+    volumes:
+      - ./tools/paddleocr/vlm-server.yaml:/home/paddleocr/vlm-server.yaml:ro
+    shm_size: 4g
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["0"]
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8080/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 300s
+
+  paddleocr-vl-api:
+    profiles: [ocr]
+    image: ccr-2vdh3abv-pub.cnc.bj.baidubce.com/paddlepaddle/paddleocr-vl:latest-nvidia-gpu-offline
+    ports:
+      - "127.0.0.1:${PADDLEOCR_PORT:-8118}:8080"
+    depends_on:
+      paddleocr-vlm-server:
+        condition: service_healthy
+    shm_size: 4g
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["0"]
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8080/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 120s
+
 volumes:
   pgdata:
   mailpitdata:

@@ -1,7 +1,8 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
+import { API_CONFIG, OcrConfig } from '../config';
 import { FileVault } from '../crypto/file-vault.service';
 import { PrismaService } from '../database/prisma.service';
-import { PARSER_VERSION } from '../parsing/text';
+import { parserVersion } from '../parsing/text';
 import { ObjectStorage } from '../storage/object-storage';
 import { RetentionService } from './retention.service';
 import { TrashService } from './trash.service';
@@ -18,6 +19,7 @@ export class MaintenanceService {
     @Inject(RetentionService) private readonly retention: RetentionService,
     @Inject(FileVault) private readonly vault: FileVault,
     @Inject(TrashService) private readonly trash: TrashService,
+    @Inject(API_CONFIG) private readonly config: { ocr: OcrConfig },
   ) {}
 
   async sweepAbandonedUploads(): Promise<number> {
@@ -49,12 +51,13 @@ export class MaintenanceService {
   }
 
   async resumeParsing(limit = 100): Promise<{ queued: number; failed: number }> {
+    const version = parserVersion(Boolean(this.config.ocr.baseUrl));
     await this.prisma.$executeRaw`
       UPDATE "DocumentVersion" v
       SET "parseState" = 'PENDING', "parseErrorCode" = NULL, "updatedAt" = now()
       WHERE v."id" IN (
         SELECT u."id" FROM "DocumentVersion" u
-        WHERE u."parseState" = 'UNSUPPORTED' AND u."parserVersion" IS DISTINCT FROM ${PARSER_VERSION}
+        WHERE u."parseState" = 'UNSUPPORTED' AND u."parserVersion" IS DISTINCT FROM ${version}
           AND EXISTS (SELECT 1 FROM "FileCopy" c WHERE c."versionId" = u."id" AND c."state" = 'AVAILABLE')
           AND NOT EXISTS (
             SELECT 1 FROM "AIJob" a WHERE a."versionId" = u."id" AND a."kind" = 'PARSE' AND a."status" IN ('QUEUED', 'RUNNING', 'FAILED'))
@@ -82,7 +85,7 @@ export class MaintenanceService {
     const queued = await this.prisma.$executeRaw`
       INSERT INTO "AIJob" ("userId", "kind", "documentId", "versionId", "idempotencyKey", "maxAttempts", "updatedAt")
       SELECT v."userId", 'PARSE', v."documentId", v."id",
-        'parse:' || v."id" || ':' || c."id" || ':' || ${PARSER_VERSION} || CASE WHEN n."total" = 0 THEN '' ELSE ':r' || n."total"::text END, 3, now()
+        'parse:' || v."id" || ':' || c."id" || ':' || ${version} || CASE WHEN n."total" = 0 THEN '' ELSE ':r' || n."total"::text END, 3, now()
       FROM "DocumentVersion" v
       JOIN "Document" d ON d."id" = v."documentId" AND d."deletedAt" IS NULL
       JOIN LATERAL (

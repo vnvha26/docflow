@@ -48,6 +48,7 @@ test('problem message: only for unread files whose details are kept; unknown cod
   assert.equal(problemMessage(doc()), null);
   assert.equal(problemMessage(doc({ status: 'PENDING', problem: 'NO_TEXT_LAYER' })), null);
   assert.match(problemMessage(doc({ status: 'UNSUPPORTED', problem: 'NO_TEXT_LAYER' })) ?? '', /ảnh scan/);
+  assert.match(problemMessage(doc({ status: 'UNSUPPORTED', problem: 'NO_DOCUMENT_TEXT' })) ?? '', /chỉ có hình ảnh/);
   assert.match(problemMessage(doc({ status: 'UNSUPPORTED', problem: 'SOMETHING_NEW' })) ?? '', /^Không đọc được nội dung/);
   assert.match(problemMessage(doc({ status: 'FAILED', problem: null })) ?? '', /Tải lại đúng tệp này/);
   assert.match(problemMessage(doc({ status: 'FAILED', problem: 'SOURCE_UNAVAILABLE' })) ?? '', /Bản tạm/);
