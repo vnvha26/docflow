@@ -6,10 +6,11 @@ import { DatabaseModule } from '../database/database.module';
 import { JobsModule } from '../jobs/jobs.module';
 import { ParsingModule } from '../parsing/parsing.module';
 import { RetentionModule } from '../retention/retention.module';
+import { SummaryModule } from '../summary/summary.module';
 import { WorkerRunner } from './worker.runner';
 
 @Module({
-  imports: [SettingsModule, DatabaseModule, JobsModule, CryptoModule, RetentionModule, ParsingModule, AiModule],
+  imports: [SettingsModule, DatabaseModule, JobsModule, CryptoModule, RetentionModule, ParsingModule, AiModule, SummaryModule],
   providers: [WorkerRunner],
 })
 export class WorkerModule {}

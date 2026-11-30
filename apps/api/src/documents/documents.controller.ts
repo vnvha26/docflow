@@ -1,5 +1,5 @@
 import {
-  Body, Controller, Delete, Get, HttpCode, Inject, Logger, Param, ParseUUIDPipe, Patch, Post, Query, Req, Res, UploadedFile,
+  Body, Controller, Delete, Get, HttpCode, Inject, Logger, Param, ParseUUIDPipe, Patch, Post, Put, Query, Req, Res, UploadedFile,
   UseFilters, UseGuards, UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
@@ -14,6 +14,8 @@ import { pipeline } from 'node:stream/promises';
 import { AccessTokenGuard, AuthOriginGuard } from '../auth/auth.guards';
 import { AuthRequest } from '../auth/auth.types';
 import { TrashService } from '../retention/trash.service';
+import { EditSummaryDto } from '../summary/summary.dto';
+import { SummaryService, SummaryView } from '../summary/summary.service';
 import { CheckDuplicateDto, ListDocumentsQuery, UpdateDocumentDto, UploadDocumentDto } from './documents.dto';
 import { DuplicateCheck } from './duplicates';
 import { DocumentsService, UploadedFile as StoredUpload } from './documents.service';
@@ -32,7 +34,30 @@ const summarySchema = {
     file: { type: 'object', properties: { name: { type: 'string' }, mimeType: { type: 'string' }, byteSize: { type: 'integer' } } },
     originalAvailable: { type: 'boolean' }, originalDeleting: { type: 'boolean' },
     updatedAt: { type: 'string', format: 'date-time' }, pageCount: { type: 'integer', nullable: true },
-    summary: { type: 'string', nullable: true }, originalInTrash: { type: 'boolean' },
+    summaryStatus: { type: 'string', enum: ['PENDING', 'READY', 'FAILED'], nullable: true }, originalInTrash: { type: 'boolean' },
+  },
+};
+
+const summaryViewSchema = {
+  type: 'object',
+  properties: {
+    status: { type: 'string', enum: ['NONE', 'PENDING', 'READY', 'FAILED'] },
+    text: { type: 'string', nullable: true }, keyPoints: { type: 'array', items: { type: 'string' } },
+    details: {
+      type: 'object', nullable: true, description: 'Chỉ có với ảnh thường: mẫu mô tả ảnh.',
+      properties: {
+        setting: { type: 'string', enum: ['indoor', 'outdoor', 'unknown'] }, place: { type: 'string', nullable: true },
+        peopleCount: { type: 'integer', nullable: true }, people: { type: 'string', nullable: true },
+        weather: { type: 'string', nullable: true, enum: ['sunny', 'partly_cloudy', 'overcast', 'rainy', 'foggy', 'snowy', 'stormy'] },
+        timeOfDay: { type: 'string', enum: ['day', 'night', 'dawn_dusk', 'unknown'] },
+        mainObjects: { type: 'array', items: { type: 'string' } }, tags: { type: 'array', items: { type: 'string' } },
+      },
+    },
+    partial: { type: 'boolean', description: 'Tài liệu quá dài, tóm tắt chỉ dựa trên phần đầu.' },
+    problem: { type: 'string', nullable: true, description: 'Mã lỗi khi FAILED.' },
+    canRequest: { type: 'boolean', description: 'Có thể gọi POST để tóm tắt (lại).' },
+    editedAt: { type: 'string', format: 'date-time', nullable: true, description: 'Người dùng đã sửa; AI không ghi đè.' },
+    updatedAt: { type: 'string', format: 'date-time', nullable: true },
   },
 };
 
@@ -64,6 +89,7 @@ export class DocumentsController {
   constructor(
     @Inject(DocumentsService) private readonly documents: DocumentsService,
     @Inject(TrashService) private readonly trash: TrashService,
+    @Inject(SummaryService) private readonly summaries: SummaryService,
   ) {}
 
   @Post()
@@ -120,6 +146,33 @@ export class DocumentsController {
   @ApiNotFoundResponse()
   get(@Param('id', new ParseUUIDPipe()) id: string, @Req() request: AuthRequest): Promise<DocumentSummary> {
     return this.documents.get(request.auth!.user.id, id);
+  }
+
+  @Get(':id/summary')
+  @ApiOperation({ summary: 'Tóm tắt (tài liệu có chữ) hoặc mô tả ảnh (ảnh thường) của phiên bản mới nhất: NONE, PENDING, READY hoặc FAILED.' })
+  @ApiOkResponse({ schema: summaryViewSchema })
+  @ApiNotFoundResponse()
+  summary(@Param('id', new ParseUUIDPipe()) id: string, @Req() request: AuthRequest): Promise<SummaryView> {
+    return this.summaries.get(request.auth!.user.id, id);
+  }
+
+  @Post(':id/summary')
+  @HttpCode(202)
+  @ApiOperation({ summary: 'Yêu cầu tóm tắt (lại) khi chưa có hoặc lần trước lỗi. Đang làm hoặc đã có thì trả trạng thái hiện tại.' })
+  @ApiAcceptedResponse({ schema: summaryViewSchema })
+  @ApiNotFoundResponse()
+  @ApiConflictResponse({ description: 'Tài liệu chưa đọc được nội dung hoặc không còn nội dung chữ.' })
+  requestSummary(@Param('id', new ParseUUIDPipe()) id: string, @Req() request: AuthRequest): Promise<SummaryView> {
+    return this.summaries.request(request.auth!.user.id, id);
+  }
+
+  @Put(':id/summary')
+  @ApiOperation({ summary: 'Người dùng sửa tóm tắt (và mẫu mô tả với ảnh). Bản đã sửa không bị AI ghi đè; job tóm tắt đang chờ bị hủy.' })
+  @ApiOkResponse({ schema: summaryViewSchema })
+  @ApiNotFoundResponse()
+  @ApiConflictResponse({ description: 'Tóm tắt đã đổi kể từ lúc mở để sửa (expectedUpdatedAt không khớp).' })
+  editSummary(@Param('id', new ParseUUIDPipe()) id: string, @Req() request: AuthRequest, @Body() body: EditSummaryDto): Promise<SummaryView> {
+    return this.summaries.edit(request.auth!.user.id, id, body);
   }
 
   @Patch(':id')

@@ -17,7 +17,7 @@ before(async () => {
   db = new PGlite();
   const dirs = (await readdir(MIGRATIONS, { withFileTypes: true }))
     .filter((d) => d.isDirectory()).map((d) => d.name).sort();
-  assert.equal(dirs.length, 13);
+  assert.equal(dirs.length, 16);
   for (const dir of dirs) await db.exec(await readFile(new URL(`${dir}/migration.sql`, MIGRATIONS), 'utf8'));
   await db.exec(`INSERT INTO "DocumentType" ("code","name","pathTemplate","fieldSchema")
                  VALUES ('RENTAL_CONTRACT','Hợp đồng thuê nhà','Hợp đồng/Thuê nhà/{year}','{"type":"object"}')`);
@@ -77,7 +77,7 @@ async function seedUser(tag) {
 
 test('migrations create the 20 CP1 tables including email challenges and folders', async () => {
   const { count } = await one(`SELECT count(*)::int AS count FROM information_schema.tables WHERE table_schema = 'public'`);
-  assert.equal(count, 21);
+  assert.equal(count, 22);
 });
 
 test('storage levels are gone: accounts and documents have no privacy level, and the enum no longer exists', async () => {
@@ -500,4 +500,38 @@ test('trash items: one per target, the right target for each kind, a real expiry
   assert.equal((await one(`SELECT count(*)::int AS count FROM "TrashItem" WHERE "userId" = $1`, [a.user])).count, 2);
   await db.query(`DELETE FROM "User" WHERE "id" = $1`, [a.user]);
   assert.equal((await one(`SELECT count(*)::int AS count FROM "TrashItem"`)).count, 0);
+});
+
+test('summaries: one per version, same owner and document, the status matches what is stored, a photo template only on a ready one, and an edit needs no model', async () => {
+  const a = await seedUser('a');
+  const b = await seedUser('b');
+  const insert = `INSERT INTO "Summary" ("userId","documentId","versionId","status","text","keyPoints","errorCode","modelId","promptVersion")
+                  VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`;
+  const row = (patch = {}) => {
+    const value = { user: a.user, doc: a.doc, version: a.version, status: 'READY', text: 'Hợp đồng thuê nhà.', keyPoints: '["Tiền thuê 8.000.000 đồng"]', errorCode: null, modelId: 'qwen3.5:9b', promptVersion: 's1', ...patch };
+    return [value.user, value.doc, value.version, value.status, value.text, value.keyPoints, value.errorCode, value.modelId, value.promptVersion];
+  };
+  await rejects(insert, row({ status: 'PENDING' }), 'Summary_ready_has_text_check');
+  await rejects(insert, row({ text: null }), 'Summary_ready_has_text_check');
+  await rejects(insert, row({ modelId: null }), 'Summary_ready_has_model_check');
+  await rejects(insert, row({ status: 'FAILED', text: null }), 'Summary_failed_has_code_check');
+  await rejects(insert, row({ errorCode: 'AI_UNAVAILABLE' }), 'Summary_failed_has_code_check');
+  await rejects(insert, row({ text: '' }), 'Summary_text_length_check');
+  await rejects(insert, row({ text: 'x'.repeat(4001) }), 'Summary_text_length_check');
+  await rejects(insert, row({ keyPoints: '{"a":1}' }), 'Summary_key_points_check');
+  await rejects(insert, row({ keyPoints: JSON.stringify(Array(11).fill('ý')) }), 'Summary_key_points_check');
+  await rejects(insert, row({ user: a.user, doc: b.doc, version: b.version }), 'Summary_documentId_userId_fkey');
+  await rejects(insert, row({ version: b.version }), 'Summary_versionId_documentId_fkey');
+  await db.query(insert, row());
+  await rejects(insert, row({ status: 'PENDING', text: null }), 'Summary_versionId_key');
+  const details = (value) => db.query(`UPDATE "Summary" SET "details" = $2 WHERE "versionId" = $1`, [a.version, value]);
+  await details('{"setting":"outdoor","peopleCount":2}');
+  await rejects(`UPDATE "Summary" SET "details" = '[1]' WHERE "versionId" = $1`, [a.version], 'Summary_details_check');
+  await rejects(`UPDATE "Summary" SET "status" = 'PENDING', "text" = NULL WHERE "versionId" = $1`, [a.version], 'Summary_details_check');
+  await db.query(`UPDATE "Summary" SET "details" = NULL, "modelId" = NULL, "promptVersion" = NULL, "editedAt" = now() WHERE "versionId" = $1`, [a.version]);
+  await rejects(`UPDATE "Summary" SET "editedAt" = NULL WHERE "versionId" = $1`, [a.version], 'Summary_ready_has_model_check');
+  await rejects(`UPDATE "Summary" SET "status" = 'FAILED', "text" = NULL, "errorCode" = 'X' WHERE "versionId" = $1`, [a.version], 'Summary_edited_is_ready_check');
+  await db.query(insert, row({ user: b.user, doc: b.doc, version: b.version, status: 'FAILED', text: null, keyPoints: '[]', errorCode: 'NO_TEXT', modelId: null, promptVersion: null }));
+  await db.query(`DELETE FROM "User" WHERE "id" = $1`, [a.user]);
+  assert.equal((await one(`SELECT count(*)::int AS n FROM "Summary"`)).n, 1, 'a summary goes with its owner; others stay');
 });

@@ -6,9 +6,12 @@ export interface AiTask {
   name: string;
   instructions: string;
   document?: string;
+  images?: readonly AiImage[];
   schema: JsonSchema;
   maxOutputTokens?: number;
 }
+
+export interface AiImage { mimeType: string; data: Buffer }
 
 export interface AiResult<T> {
   value: T;
@@ -75,6 +78,10 @@ export class AiGateway {
     const messages = [
       { role: 'system', content: `${AI_GUARD}\n\n${task.instructions}` },
       ...(task.document !== undefined ? [{ role: 'user', content: wrapDocument(task.document) }] : []),
+      ...(task.images?.length ? [{
+        role: 'user',
+        content: task.images.map((image) => ({ type: 'image_url', image_url: { url: `data:${image.mimeType};base64,${image.data.toString('base64')}` } })),
+      }] : []),
     ];
     const started = Date.now();
     const body = await this.post('/chat/completions', {

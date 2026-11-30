@@ -55,7 +55,7 @@ const SUMMARY_SELECT = {
     orderBy: { number: 'desc' }, take: 1,
     select: { id: true, originalFilename: true, mimeType: true, byteSize: true, parseState: true, parseErrorCode: true, pageCount: true, updatedAt: true },
   },
-  extractedMetadata: { where: { summary: { not: null } }, orderBy: { createdAt: 'desc' }, take: 1, select: { summary: true } },
+  summaries: { select: { versionId: true, status: true } },
   fileCopies: { where: { kind: 'ENCRYPTED_COPY', state: { in: ['AVAILABLE', 'DELETE_PENDING'] } }, select: { versionId: true, state: true } },
 } satisfies Prisma.DocumentSelect;
 type SummaryRow = Prisma.DocumentGetPayload<{ select: typeof SUMMARY_SELECT }>;
@@ -72,7 +72,7 @@ function toSummary(row: SummaryRow): DocumentSummary {
     originalDeleting: row.fileCopies.some((copy) => copy.versionId === version.id && copy.state === 'DELETE_PENDING'),
     updatedAt: row.updatedAt > version.updatedAt ? row.updatedAt : version.updatedAt,
     pageCount: version.pageCount,
-    summary: row.extractedMetadata[0]?.summary ?? null,
+    summaryStatus: row.summaries.find((summary) => summary.versionId === version.id)?.status ?? null,
     originalInTrash,
   };
 }

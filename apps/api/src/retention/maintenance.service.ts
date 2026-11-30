@@ -4,10 +4,15 @@ import { FileVault } from '../crypto/file-vault.service';
 import { PrismaService } from '../database/prisma.service';
 import { parserVersion } from '../parsing/text';
 import { ObjectStorage } from '../storage/object-storage';
+import { SUMMARY_ATTEMPTS, SUMMARY_PRIORITY } from '../summary/summary.service';
+import { PHOTO_PROMPT_VERSION, SUMMARY_PROMPT_VERSION } from '../summary/summary-text';
 import { RetentionService } from './retention.service';
 import { TrashService } from './trash.service';
 
 const ABANDONED_UPLOAD_MS = 60 * 60_000;
+const OUTAGE_CODES = ['OCR_UNAVAILABLE'];
+const OUTAGE_RETRY_MINUTES = 10;
+const OUTAGE_MAX_JOBS = 20;
 
 @Injectable()
 export class MaintenanceService {
@@ -82,6 +87,20 @@ export class MaintenanceService {
       SET "parseState" = 'FAILED', "parseErrorCode" = 'SOURCE_UNAVAILABLE', "updatedAt" = now()
       WHERE v."parseState" IN ('PENDING', 'PROCESSING') AND v."createdAt" < now() - interval '1 hour'
         AND NOT EXISTS (SELECT 1 FROM "FileCopy" c WHERE c."versionId" = v."id" AND c."state" IN ('UPLOADING', 'AVAILABLE'))`;
+    await this.prisma.$executeRaw`
+      UPDATE "DocumentVersion" v
+      SET "parseState" = 'PENDING', "parseErrorCode" = NULL, "updatedAt" = now()
+      WHERE v."id" IN (
+        SELECT u."id" FROM "DocumentVersion" u
+        JOIN "Document" d ON d."id" = u."documentId" AND d."deletedAt" IS NULL
+        WHERE u."parseState" = 'FAILED' AND u."parseErrorCode" = ANY(${[...OUTAGE_CODES]})
+          AND u."updatedAt" < now() - make_interval(mins => ${OUTAGE_RETRY_MINUTES}::int)
+          AND EXISTS (SELECT 1 FROM "FileCopy" c WHERE c."versionId" = u."id" AND c."state" = 'AVAILABLE')
+          AND NOT EXISTS (
+            SELECT 1 FROM "AIJob" a WHERE a."versionId" = u."id" AND a."kind" = 'PARSE' AND a."status" IN ('QUEUED', 'RUNNING', 'FAILED'))
+          AND (SELECT count(*) FROM "AIJob" a WHERE a."versionId" = u."id" AND a."kind" = 'PARSE') < ${OUTAGE_MAX_JOBS}
+        ORDER BY u."updatedAt"
+        LIMIT ${limit})`;
     const queued = await this.prisma.$executeRaw`
       INSERT INTO "AIJob" ("userId", "kind", "documentId", "versionId", "idempotencyKey", "maxAttempts", "updatedAt")
       SELECT v."userId", 'PARSE', v."documentId", v."id",
@@ -101,6 +120,37 @@ export class MaintenanceService {
       LIMIT ${limit}
       ON CONFLICT ("idempotencyKey") DO NOTHING`;
     return { queued, failed: dead + lost };
+  }
+
+  async resumeSummaries(limit = 50): Promise<number> {
+    await this.prisma.$executeRaw`
+      INSERT INTO "Summary" ("userId", "documentId", "versionId", "updatedAt")
+      SELECT v."userId", v."documentId", v."id", now()
+      FROM "DocumentVersion" v
+      JOIN "Document" d ON d."id" = v."documentId" AND d."deletedAt" IS NULL
+      WHERE v."number" = (SELECT max(w."number") FROM "DocumentVersion" w WHERE w."documentId" = v."documentId")
+        AND ((v."parseState" = 'SUCCEEDED' AND EXISTS (SELECT 1 FROM "DocumentChunk" c WHERE c."versionId" = v."id"))
+          OR (v."parseState" = 'UNSUPPORTED' AND v."parseErrorCode" = 'IMAGE_NO_TEXT' AND d."originalTrashedAt" IS NULL
+            AND EXISTS (SELECT 1 FROM "FileCopy" f WHERE f."versionId" = v."id" AND f."kind" = 'ENCRYPTED_COPY' AND f."state" = 'AVAILABLE')))
+        AND NOT EXISTS (SELECT 1 FROM "Summary" s WHERE s."versionId" = v."id")
+      ORDER BY v."createdAt"
+      LIMIT ${limit}
+      ON CONFLICT ("versionId") DO NOTHING`;
+    return this.prisma.$executeRaw`
+      INSERT INTO "AIJob" ("userId", "kind", "documentId", "versionId", "idempotencyKey", "priority", "maxAttempts", "updatedAt")
+      SELECT s."userId", 'SUMMARIZE', s."documentId", s."versionId",
+        'summarize:' || s."versionId" || ':' || ${SUMMARY_PROMPT_VERSION} || ':' || ${PHOTO_PROMPT_VERSION} || ':r' || n."total"::text, ${SUMMARY_PRIORITY}, ${SUMMARY_ATTEMPTS}, now()
+      FROM "Summary" s
+      JOIN "Document" d ON d."id" = s."documentId" AND d."deletedAt" IS NULL
+      JOIN LATERAL (
+        SELECT count(*) AS "total" FROM "AIJob" a WHERE a."versionId" = s."versionId" AND a."kind" = 'SUMMARIZE'
+      ) n ON true
+      WHERE s."status" = 'PENDING'
+        AND NOT EXISTS (
+          SELECT 1 FROM "AIJob" a WHERE a."versionId" = s."versionId" AND a."kind" = 'SUMMARIZE' AND a."status" IN ('QUEUED', 'RUNNING', 'FAILED'))
+      ORDER BY s."createdAt"
+      LIMIT ${limit}
+      ON CONFLICT ("idempotencyKey") DO NOTHING`;
   }
 
   async rewrapKeys(limit = 200): Promise<number> {
@@ -126,13 +176,14 @@ export class MaintenanceService {
     return rewrapped;
   }
 
-  async runOnce(): Promise<{ trashPurged: number; deleted: number; removed: number; abandoned: number; rewrapped: number; parseQueued: number; parseFailed: number }> {
+  async runOnce(): Promise<{ trashPurged: number; deleted: number; removed: number; abandoned: number; rewrapped: number; parseQueued: number; parseFailed: number; summaryQueued: number }> {
     const trashPurged = await this.trash.purgeExpired();
     const { deleted } = await this.retention.deletePendingBlobs();
     const removed = await this.retention.sweepPurged();
     const abandoned = await this.sweepAbandonedUploads();
     const rewrapped = await this.rewrapKeys();
     const parse = await this.resumeParsing();
-    return { trashPurged, deleted, removed, abandoned, rewrapped, parseQueued: parse.queued, parseFailed: parse.failed };
+    const summaryQueued = await this.resumeSummaries();
+    return { trashPurged, deleted, removed, abandoned, rewrapped, parseQueued: parse.queued, parseFailed: parse.failed, summaryQueued };
   }
 }

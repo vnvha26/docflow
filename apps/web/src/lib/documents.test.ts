@@ -2,14 +2,14 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   canViewOriginal, DOCX_MIME, fileTypeLabel, formatBytes, infoLine, isChanging, isProcessing, matchesFilters, MAX_UPLOAD_BYTES, precheck, problemMessage,
-  titleProblem,
+  photoView, splitItems, summaryEdit, summaryForm, summaryState, titleProblem,
 } from './documents.ts';
-import type { DocumentFilters, DocumentStatus, DocumentSummary, DocumentTypeFilter } from './documents.ts';
+import type { DocumentFilters, DocumentStatus, DocumentSummary, DocumentTypeFilter, PhotoDetails, SummaryView } from './documents.ts';
 
 const doc = (patch: Partial<DocumentSummary> = {}): DocumentSummary => ({
   id: '00000000-0000-4000-8000-000000000001', title: 'Hợp đồng', createdAt: '2026-11-01T00:00:00.000Z', updatedAt: '2026-11-02T00:00:00.000Z',
   typeCode: null, folderId: null, status: 'SUCCEEDED', problem: null, file: { name: 'a.pdf', mimeType: 'application/pdf', byteSize: 1000 },
-  originalAvailable: true, originalDeleting: false, pageCount: null, summary: null, originalInTrash: false, ...patch,
+  originalAvailable: true, originalDeleting: false, pageCount: null, summaryStatus: null, originalInTrash: false, ...patch,
 });
 const file = (mimeType: string) => ({ name: 'a', mimeType, byteSize: 1 });
 const STATUSES: DocumentStatus[] = ['PENDING', 'PROCESSING', 'SUCCEEDED', 'FAILED', 'UNSUPPORTED'];
@@ -49,6 +49,7 @@ test('problem message: only for unread files whose details are kept; unknown cod
   assert.equal(problemMessage(doc({ status: 'PENDING', problem: 'NO_TEXT_LAYER' })), null);
   assert.match(problemMessage(doc({ status: 'UNSUPPORTED', problem: 'NO_TEXT_LAYER' })) ?? '', /ảnh scan/);
   assert.match(problemMessage(doc({ status: 'UNSUPPORTED', problem: 'NO_DOCUMENT_TEXT' })) ?? '', /chỉ có hình ảnh/);
+  assert.match(problemMessage(doc({ status: 'FAILED', problem: 'OCR_UNAVAILABLE' })) ?? '', /tự đọc lại/);
   assert.match(problemMessage(doc({ status: 'UNSUPPORTED', problem: 'SOMETHING_NEW' })) ?? '', /^Không đọc được nội dung/);
   assert.match(problemMessage(doc({ status: 'FAILED', problem: null })) ?? '', /Tải lại đúng tệp này/);
   assert.match(problemMessage(doc({ status: 'FAILED', problem: 'SOURCE_UNAVAILABLE' })) ?? '', /Bản tạm/);
@@ -109,4 +110,72 @@ test('a document name must not be blank or longer than 255 characters', () => {
   assert.equal(titleProblem('x'.repeat(255)), null);
   assert.equal(titleProblem('   '), 'Nhập tên tài liệu.');
   assert.equal(titleProblem('x'.repeat(256)), 'Tên tài liệu không được vượt quá 255 ký tự.');
+});
+
+test('summary dialog state: ready text, work in progress, failures with retry, and documents without text', () => {
+  const view = (patch: Partial<SummaryView> = {}): SummaryView => ({ status: 'NONE', text: null, keyPoints: [], details: null, partial: false, problem: null, canRequest: false, editedAt: null, updatedAt: null, ...patch });
+  assert.deepEqual(summaryState(view({ status: 'READY', text: 'Hợp đồng.', keyPoints: ['a'], partial: true }), doc()), { kind: 'ready', text: 'Hợp đồng.', keyPoints: ['a'], partial: true, photo: null });
+  assert.equal(summaryState(view({ status: 'PENDING' }), doc()).kind, 'working');
+  assert.equal(summaryState(view(), doc({ status: 'PROCESSING' })).kind, 'working', 'waits for reading to finish');
+  const failed = summaryState(view({ status: 'FAILED', problem: 'AI_UNAVAILABLE', canRequest: true }), doc());
+  assert.equal(failed.kind === 'missing' && failed.canRequest, true);
+  assert.match(failed.kind === 'missing' ? failed.message : '', /máy chủ AI/);
+  const noText = summaryState(view({ status: 'FAILED', problem: 'NO_TEXT' }), doc());
+  assert.match(noText.kind === 'missing' ? noText.message : '', /không còn nội dung chữ/);
+  assert.deepEqual(summaryState(view({ canRequest: true }), doc()), { kind: 'missing', message: 'Tài liệu chưa có tóm tắt.', canRequest: true });
+  assert.deepEqual(summaryState(view(), doc({ status: 'UNSUPPORTED', problem: 'IMAGE_NO_TEXT' })),
+    { kind: 'missing', message: 'Tài liệu này không có nội dung chữ nên không tóm tắt được.', canRequest: false });
+});
+
+test('photo description: short facts, the people note and lists are shown in Vietnamese, empty fields are left out', () => {
+  const details: PhotoDetails = {
+    setting: 'outdoor', place: 'bãi biển', peopleCount: 2, people: 'hai người lớn đang đi dạo', weather: 'sunny', timeOfDay: 'dawn_dusk',
+    mainObjects: ['sóng biển', 'cát'], tags: ['biển', 'du lịch'],
+  };
+  assert.deepEqual(photoView(details), {
+    facts: [
+      { label: 'Không gian', value: 'Ngoài trời' }, { label: 'Địa điểm', value: 'bãi biển' }, { label: 'Số người', value: '2 người' },
+      { label: 'Thời tiết', value: 'Nắng' }, { label: 'Thời điểm', value: 'Bình minh / hoàng hôn' },
+    ],
+    people: 'hai người lớn đang đi dạo',
+    lists: [{ label: 'Chủ thể chính', items: ['sóng biển', 'cát'] }, { label: 'Từ khóa', items: ['biển', 'du lịch'] }],
+  });
+  const empty = photoView({ ...details, setting: 'unknown', place: null, peopleCount: 0, people: 'x', weather: null, timeOfDay: 'unknown', mainObjects: [], tags: [] });
+  assert.deepEqual(empty, { facts: [{ label: 'Số người', value: 'Không có người' }], people: null, lists: [] });
+  const view: SummaryView = { status: 'READY', text: 'Hai người đi dạo trên bãi biển.', keyPoints: [], details, partial: false, problem: null, canRequest: false, editedAt: null, updatedAt: null };
+  const photo = doc({ status: 'UNSUPPORTED', problem: 'IMAGE_NO_TEXT', file: file('image/jpeg') });
+  const ready = summaryState(view, photo);
+  assert.equal(ready.kind === 'ready' && ready.photo?.facts.length, 5);
+  assert.deepEqual(summaryState({ ...view, status: 'PENDING', text: null, details: null }, photo), { kind: 'working', message: 'Đang mô tả ảnh…' });
+  assert.deepEqual(summaryState({ ...view, status: 'NONE', text: null, details: null, canRequest: true }, photo), { kind: 'missing', message: 'Ảnh chưa có mô tả.', canRequest: true });
+  const gone = summaryState({ ...view, status: 'FAILED', text: null, details: null, problem: 'NO_SOURCE' }, photo);
+  assert.match(gone.kind === 'missing' ? gone.message : '', /không còn bản gốc/);
+});
+
+test('editing a summary: the form starts from what is shown, empty or too long text is refused, and a photo sends its template back', () => {
+  const at = '2026-11-26T10:00:00.000Z';
+  const text: SummaryView = {
+    status: 'READY', text: 'Hợp đồng thuê nhà.', keyPoints: ['Tiền thuê 8 triệu', 'Hạn 15/12'], details: null, partial: false, problem: null,
+    canRequest: false, editedAt: null, updatedAt: at,
+  };
+  const form = summaryForm(text);
+  assert.equal(form.keyPoints, 'Tiền thuê 8 triệu\nHạn 15/12');
+  const saved = summaryEdit({ ...form, text: '  Hợp đồng thuê căn hộ.  ', keyPoints: 'Tiền thuê 8 triệu\n\n  Cọc 16 triệu ' }, text, false);
+  assert.deepEqual(saved, { edit: { text: 'Hợp đồng thuê căn hộ.', keyPoints: ['Tiền thuê 8 triệu', 'Cọc 16 triệu'], details: null, expectedUpdatedAt: at } });
+  assert.deepEqual(summaryEdit({ ...form, text: '   ' }, text, false), { errors: { text: 'Tóm tắt không được để trống.' } });
+  assert.ok('errors' in summaryEdit({ ...form, keyPoints: Array(11).fill('ý').join('\n') }, text, false));
+
+  const details: PhotoDetails = { setting: 'outdoor', place: 'bãi biển', peopleCount: 2, people: 'hai người', weather: 'sunny', timeOfDay: 'day', mainObjects: ['sóng'], tags: ['biển'] };
+  const photo: SummaryView = { ...text, text: 'Hai người trên bãi biển.', keyPoints: [], details };
+  const photoForm = summaryForm(photo);
+  assert.deepEqual([photoForm.peopleCount, photoForm.mainObjects, photoForm.weather], ['2', 'sóng', 'sunny']);
+  const changed = summaryEdit({ ...photoForm, setting: 'indoor', peopleCount: '', mainObjects: 'ghế, bàn, ghế,  ', tags: 'nhà\nbữa tối' }, photo, true);
+  assert.deepEqual('edit' in changed && changed.edit.details, {
+    setting: 'indoor', place: 'bãi biển', peopleCount: null, people: null, weather: null, timeOfDay: 'day', mainObjects: ['ghế', 'bàn'], tags: ['nhà', 'bữa tối'],
+  });
+  assert.deepEqual(summaryEdit({ ...photoForm, peopleCount: '2.5' }, photo, true), { errors: { peopleCount: 'Số người là số nguyên từ 0 đến 10.000.' } });
+  assert.deepEqual(splitItems('a, b,a\n c', 2), ['a', 'b']);
+  const none: SummaryView = { ...text, status: 'NONE', text: null, keyPoints: [], updatedAt: null };
+  const fresh = summaryEdit({ ...summaryForm(none), text: 'Tự viết.' }, none, false);
+  assert.equal('edit' in fresh && fresh.edit.expectedUpdatedAt, null, 'writing the first summary expects none to exist');
 });
