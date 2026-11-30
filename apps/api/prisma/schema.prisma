@@ -117,6 +117,12 @@ enum JobStatus {
   CANCELLED
 }
 
+enum SummaryStatus {
+  PENDING
+  READY
+  FAILED
+}
+
 enum EmailChallengePurpose {
   REGISTER
   RESET_PASSWORD
@@ -154,6 +160,7 @@ model User {
   reminders           Reminder[]
   notifications       Notification[]
   aiJobs              AIJob[]
+  summaries           Summary[]
 }
 
 model Session {
@@ -213,19 +220,19 @@ model DocumentType {
 }
 
 model Document {
-  id           String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  userId       String         @db.Uuid
-  title        String         @db.VarChar(255)
-  source       DocumentSource
-  typeCode     String?        @db.VarChar(64)
-  folderId     String?        @db.Uuid
-  deletedAt    DateTime?      @db.Timestamptz(3)
-  purgedAt     DateTime?      @db.Timestamptz(3)
-  originalTrashedAt DateTime? @db.Timestamptz(3)
-  trashedById  String?        @db.Uuid
-  revision     BigInt         @default(1)
-  createdAt    DateTime       @default(now()) @db.Timestamptz(3)
-  updatedAt    DateTime       @default(now()) @updatedAt @db.Timestamptz(3)
+  id                String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId            String         @db.Uuid
+  title             String         @db.VarChar(255)
+  source            DocumentSource
+  typeCode          String?        @db.VarChar(64)
+  folderId          String?        @db.Uuid
+  deletedAt         DateTime?      @db.Timestamptz(3)
+  purgedAt          DateTime?      @db.Timestamptz(3)
+  originalTrashedAt DateTime?      @db.Timestamptz(3)
+  trashedById       String?        @db.Uuid
+  revision          BigInt         @default(1)
+  createdAt         DateTime       @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime       @default(now()) @updatedAt @db.Timestamptz(3)
 
   user              User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
   type              DocumentType?        @relation(fields: [typeCode], references: [code], onDelete: NoAction)
@@ -238,6 +245,7 @@ model Document {
   obligations       Obligation[]
   aiJobs            AIJob[]
   trashItems        TrashItem[]
+  summaries         Summary[]
 
   @@unique([id, userId])
   @@index([userId, createdAt(sort: Desc)])
@@ -246,22 +254,22 @@ model Document {
 }
 
 model Folder {
-  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  userId    String   @db.Uuid
-  parentId  String?  @db.Uuid
-  name      String   @db.VarChar(100)
-  purpose   String?  @db.VarChar(500)
-  deletedAt DateTime? @db.Timestamptz(3)
-  purgedAt  DateTime? @db.Timestamptz(3)
-  trashedById String? @db.Uuid
-  revision  BigInt   @default(1)
-  createdAt DateTime @default(now()) @db.Timestamptz(3)
-  updatedAt DateTime @default(now()) @updatedAt @db.Timestamptz(3)
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId      String    @db.Uuid
+  parentId    String?   @db.Uuid
+  name        String    @db.VarChar(100)
+  purpose     String?   @db.VarChar(500)
+  deletedAt   DateTime? @db.Timestamptz(3)
+  purgedAt    DateTime? @db.Timestamptz(3)
+  trashedById String?   @db.Uuid
+  revision    BigInt    @default(1)
+  createdAt   DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime  @default(now()) @updatedAt @db.Timestamptz(3)
 
-  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
-  parent    Folder?    @relation("FolderTree", fields: [parentId, userId], references: [id, userId], onDelete: NoAction)
-  children  Folder[]   @relation("FolderTree")
-  documents Document[]
+  user       User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  parent     Folder?     @relation("FolderTree", fields: [parentId, userId], references: [id, userId], onDelete: NoAction)
+  children   Folder[]    @relation("FolderTree")
+  documents  Document[]
   trashItems TrashItem[]
 
   @@unique([id, userId])
@@ -314,6 +322,7 @@ model DocumentVersion {
   extractedMetadata ExtractedMetadata[]
   obligations       Obligation[]
   aiJobs            AIJob[]
+  summaries         Summary[]
 
   @@unique([documentId, number])
   @@unique([id, documentId])
@@ -368,6 +377,30 @@ model DocumentChunk {
   version  DocumentVersion @relation(fields: [versionId, documentId], references: [id, documentId], onDelete: Cascade)
 
   @@unique([versionId, ordinal])
+  @@index([documentId])
+}
+
+model Summary {
+  id            String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId        String        @db.Uuid
+  documentId    String        @db.Uuid
+  versionId     String        @unique @db.Uuid
+  status        SummaryStatus @default(PENDING)
+  text          String?
+  keyPoints     Json          @default("[]")
+  details       Json?
+  partial       Boolean       @default(false)
+  errorCode     String?       @db.VarChar(64)
+  modelId       String?       @db.VarChar(128)
+  promptVersion String?       @db.VarChar(32)
+  editedAt      DateTime?     @db.Timestamptz(3)
+  createdAt     DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt     DateTime      @default(now()) @updatedAt @db.Timestamptz(3)
+
+  user     User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  document Document        @relation(fields: [documentId, userId], references: [id, userId], onDelete: Cascade)
+  version  DocumentVersion @relation(fields: [versionId, documentId], references: [id, documentId], onDelete: Cascade)
+
   @@index([documentId])
 }
 

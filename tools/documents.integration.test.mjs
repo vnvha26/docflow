@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { createServer as createHttpServer } from 'node:http';
 import { createServer } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -121,12 +122,34 @@ async function unusedPort() {
 const keks = { [kekId]: Buffer.alloc(32, 5).toString('base64'), it2: Buffer.alloc(32, 6).toString('base64') };
 let fileKeks = `${kekId}:${keks[kekId]}`;
 let worker;
+let aiServer;
+let aiUrl = 'http://127.0.0.1:9/v1';
+const aiRequests = [];
+
+async function startFakeAi() {
+  aiServer = createHttpServer((incoming, response) => {
+    let raw = '';
+    incoming.on('data', (chunk) => { raw += chunk; });
+    incoming.on('end', () => {
+      const body = JSON.parse(raw || '{}');
+      aiRequests.push(body);
+      const photo = JSON.stringify(body.messages ?? []).includes('"image_url"');
+      const content = JSON.stringify(photo
+        ? { summary: 'Ảnh giả: hai người trên bãi biển.', setting: 'outdoor', place: 'bãi biển', peopleCount: 2, people: 'hai người lớn', weather: 'sunny', timeOfDay: 'day', mainObjects: ['biển'], tags: ['biển'] }
+        : { summary: 'Tóm tắt giả của tài liệu.', keyPoints: ['Ý chính thứ nhất'] });
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ model: 'fake-ai', choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }], usage: {} }));
+    });
+  });
+  await new Promise((done) => aiServer.listen(0, '127.0.0.1', done));
+  aiUrl = `http://127.0.0.1:${aiServer.address().port}/v1`;
+}
 
 const childEnv = (port) => ({
   ...process.env, NODE_ENV: 'test', DATABASE_URL: databaseUrl, ...(port ? { PORT: String(port) } : {}), WEB_ORIGIN: origin,
   JWT_SECRET: 'docflow-documents-integration-secret-32-chars', FILE_KEKS: fileKeks,
   S3_ENDPOINT: s3.endpoint, S3_ACCESS_KEY: s3.accessKeyId, S3_SECRET_KEY: s3.secretAccessKey, S3_BUCKET: s3.bucket,
-  ENCRYPTED_QUOTA_MB: '64', WORKER_POLL_MS: '100', WORKER_MAINTENANCE_MS: '400', OCR_BASE_URL: '',
+  ENCRYPTED_QUOTA_MB: '64', WORKER_POLL_MS: '100', WORKER_MAINTENANCE_MS: '400', OCR_BASE_URL: '', AI_BASE_URL: aiUrl, AI_API_KEY: '',
 });
 
 function startWorker() {
@@ -272,6 +295,7 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
       credentials: { accessKeyId: s3.accessKeyId, secretAccessKey: s3.secretAccessKey },
       requestChecksumCalculation: 'WHEN_REQUIRED', responseChecksumValidation: 'WHEN_REQUIRED',
     });
+    await startFakeAi();
     await startApi();
     startWorker();
     users.a = await createUser('a');
@@ -279,11 +303,14 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
     users.c = await createUser('c');
     users.d = await createUser('d');
     users.e = await createUser('e');
+    users.f = await createUser('f');
   });
 
   after(async () => {
     await stopWorker();
     await stopApi();
+    aiServer?.closeAllConnections();
+    aiServer?.close();
     if (!db) return;
     try {
       const ids = (await db.user.findMany({ where: { email: { startsWith: prefix } }, select: { id: true } })).map((user) => user.id);
@@ -523,6 +550,33 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
     const duplicate = await upload(user, { name: 'mat.txt', data: lostContent });
     assert.equal(duplicate.status, 200);
     assert.equal(duplicate.body.duplicate, true);
+  });
+
+  test('OCR outage: a file that failed only because the OCR server was down is read again by itself later; other failures and recent ones are not', async () => {
+    const user = users.f;
+    const docs = [];
+    for (const name of ['ocr-tat.txt', 'vua-loi.txt', 'loi-khac.txt']) {
+      const doc = (await upload(user, { name, data: text() })).body.document;
+      assert.equal((await parsed(user, doc.id)).status, 'SUCCEEDED');
+      docs.push(doc);
+    }
+    const [outage, recent, other] = docs;
+    const fail = async (doc, code, minutesAgo) => {
+      const version = await db.documentVersion.findFirstOrThrow({ where: { documentId: doc.id } });
+      await db.documentChunk.deleteMany({ where: { documentId: doc.id } });
+      await db.aIJob.updateMany({ where: { versionId: version.id, kind: 'PARSE' }, data: { status: 'DEAD', lastErrorCode: code } });
+      await db.$executeRaw`UPDATE "DocumentVersion" SET "parseState" = 'FAILED', "parseErrorCode" = ${code}, "updatedAt" = now() - make_interval(mins => ${minutesAgo}::int) WHERE "id" = ${version.id}::uuid`;
+      return version;
+    };
+    const outageVersion = await fail(outage, 'OCR_UNAVAILABLE', 30);
+    await fail(recent, 'OCR_UNAVAILABLE', 1);
+    await fail(other, 'SOURCE_UNREADABLE', 30);
+    await eventually(async () => (await request(`/api/documents/${outage.id}`, { token: user.token })).body.status === 'SUCCEEDED',
+      'the OCR outage failure should be read again without uploading', 15_000);
+    assert.ok(await db.documentChunk.count({ where: { versionId: outageVersion.id } }) > 0);
+    assert.equal(await db.aIJob.count({ where: { versionId: outageVersion.id, kind: 'PARSE' } }), 2, 'one new job, not a loop');
+    assert.deepEqual([(await request(`/api/documents/${recent.id}`, { token: user.token })).body.status, (await request(`/api/documents/${other.id}`, { token: user.token })).body.status],
+      ['FAILED', 'FAILED'], 'a fresh outage waits; a broken file is not retried');
   });
 
   test('B4: a document that failed to parse while its file is still stored is retried by uploading the same file again', async () => {
@@ -787,8 +841,9 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
     assert.ok(chunks > 0);
     const metadata = await db.extractedMetadata.create({ data: {
       userId: users.c.id, documentId: doc.id, versionId: version.id, modelId: 'test', promptVersion: 'p1', schemaVersion: 1,
-      summary: 'Hợp đồng thuê nhà.', fields: { deposit: '16000000' }, evidence: { deposit: { quote: 'tiền cọc', charStart: 0, charEnd: 8 } },
+      fields: { deposit: '16000000' }, evidence: { deposit: { quote: 'tiền cọc', charStart: 0, charEnd: 8 } },
     } });
+    await eventually(async () => (await request(`/api/documents/${doc.id}/summary`, { token: users.c.token })).body.status === 'READY', 'the worker should summarise it');
     const obligation = await db.obligation.create({ data: {
       userId: users.c.id, documentId: doc.id, versionId: version.id, metadataId: metadata.id, sourceKey: 'rent.monthly', title: 'Tiền thuê nhà',
     } });
@@ -829,7 +884,7 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
     assert.equal((await request(`/api/trash/${item.id}/restore`, { method: 'POST', token: users.c.token })).status, 404);
     assert.equal((await trashOf(users.c)).some((entry) => entry.id === item.id), false);
     const back = (await request(`/api/documents/${doc.id}`, { token: users.c.token })).body;
-    assert.deepEqual([back.title, back.status, back.originalAvailable, back.summary], ['vao-thung-rac (2)', 'SUCCEEDED', true, 'Hợp đồng thuê nhà.']);
+    assert.deepEqual([back.title, back.status, back.originalAvailable, back.summaryStatus], ['vao-thung-rac (2)', 'SUCCEEDED', true, 'READY']);
     assert.equal(sha256((await request(`/api/documents/${doc.id}/original`, { token: users.c.token })).raw), sha256(body));
     assert.equal(await db.documentChunk.count({ where: { documentId: doc.id } }), chunks);
     assert.deepEqual((await db.extractedMetadata.findUniqueOrThrow({ where: { id: metadata.id } })).fields, { deposit: '16000000' });
@@ -851,8 +906,9 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
     const version = await db.documentVersion.findFirstOrThrow({ where: { documentId: doc.id } });
     await db.extractedMetadata.create({ data: {
       userId: users.c.id, documentId: doc.id, versionId: version.id, modelId: 'test', promptVersion: 'p1', schemaVersion: 1,
-      summary: 'Tóm tắt còn lại.', fields: { rent: '8000000' },
+      fields: { rent: '8000000' },
     } });
+    await eventually(async () => (await request(`/api/documents/${doc.id}/summary`, { token: users.c.token })).body.status === 'READY', 'the worker should summarise it');
     const [copy] = await copiesOf(doc.id);
     const chunks = await db.documentChunk.count({ where: { documentId: doc.id } });
     const usage = (await request('/api/documents/usage', { token: users.c.token })).body.encryptedBytes;
@@ -860,7 +916,7 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
     assert.equal((await remove(users.a.token)).status, 404, 'other users cannot delete it');
     const removed = await remove();
     assert.equal(removed.status, 202);
-    assert.deepEqual([removed.body.originalAvailable, removed.body.originalInTrash, removed.body.summary], [false, true, 'Tóm tắt còn lại.']);
+    assert.deepEqual([removed.body.originalAvailable, removed.body.originalInTrash, removed.body.summaryStatus], [false, true, 'READY']);
     assert.ok(new Date(removed.body.updatedAt) > new Date(doc.updatedAt));
     assert.equal((await request(`/api/documents/${doc.id}/original`, { token: users.c.token })).status, 404);
     assert.equal((await remove()).status, 404, 'it is already in the trash');
@@ -882,9 +938,112 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
     await eventually(copyDeleted(copy.id), 'the worker should delete the blob');
     assert.equal(await objectExists(copy.storageKey), false);
     const after = (await request(`/api/documents/${doc.id}`, { token: users.c.token })).body;
-    assert.deepEqual([after.originalAvailable, after.originalInTrash, after.summary, after.title], [false, false, 'Tóm tắt còn lại.', 'ban-goc']);
+    assert.deepEqual([after.originalAvailable, after.originalInTrash, after.summaryStatus, after.title], [false, false, 'READY', 'ban-goc']);
+    const kept = (await request(`/api/documents/${doc.id}/summary`, { token: users.c.token })).body;
+    assert.deepEqual([kept.status, kept.text, kept.canRequest], ['READY', 'Tóm tắt giả của tài liệu.', false], 'the summary stays without the original');
     assert.deepEqual((await db.extractedMetadata.findFirstOrThrow({ where: { documentId: doc.id } })).fields, { rent: '8000000' }, 'extracted info stays');
     assert.equal((await remove()).status, 404);
+  });
+
+  test('C7 edits: an edit made while the AI job is still waiting cancels the job, and the edit is what stays', async (t) => {
+    const owner = users.f;
+    const doc = (await upload(owner, { name: 'sua-truoc.txt', data: text() })).body.document;
+    assert.equal((await parsed(owner, doc.id)).status, 'SUCCEEDED');
+    await eventually(async () => (await request(`/api/documents/${doc.id}/summary`, { token: owner.token })).body.status === 'READY', 'the first summary should be made');
+    await stopWorker();
+    t.after(() => { if (!worker || worker.exitCode !== null) startWorker(); });
+    const version = await db.documentVersion.findFirstOrThrow({ where: { documentId: doc.id } });
+    await db.$executeRaw`UPDATE "Summary" SET "status" = 'PENDING', "text" = NULL, "keyPoints" = '[]', "modelId" = NULL, "promptVersion" = NULL WHERE "versionId" = ${version.id}::uuid`;
+    const job = await db.aIJob.create({ data: { userId: owner.id, kind: 'SUMMARIZE', documentId: doc.id, versionId: version.id, idempotencyKey: `summarize:${version.id}:it:${randomUUID()}`, priority: -1, maxAttempts: 3 } });
+    const pending = (await request(`/api/documents/${doc.id}/summary`, { token: owner.token })).body;
+    assert.equal(pending.status, 'PENDING');
+    const edited = await request(`/api/documents/${doc.id}/summary`, { method: 'PUT', token: owner.token, body: { text: 'Sửa trước khi AI xong.', expectedUpdatedAt: pending.updatedAt } });
+    assert.deepEqual([edited.status, edited.body.status, edited.body.text], [200, 'READY', 'Sửa trước khi AI xong.']);
+    assert.equal((await db.aIJob.findUniqueOrThrow({ where: { id: job.id } })).status, 'CANCELLED', 'the waiting AI job is cancelled');
+    startWorker();
+    await delay(1_500);
+    const after = (await request(`/api/documents/${doc.id}/summary`, { token: owner.token })).body;
+    assert.deepEqual([after.status, after.text], ['READY', 'Sửa trước khi AI xong.'], 'the worker never replaces an edit');
+    assert.equal(await db.aIJob.count({ where: { documentId: doc.id, kind: 'SUMMARIZE', status: { in: ['QUEUED', 'RUNNING', 'FAILED'] } } }), 0);
+  });
+
+  test('C7: a document with text is summarised and an ordinary photo described by the worker, for the owner only; a failure can be retried; permanent delete removes it', async () => {
+    const owner = users.f;
+    const body = text();
+    const doc = (await upload(owner, { name: 'tom-tat.txt', data: body })).body.document;
+    assert.equal((await parsed(owner, doc.id)).status, 'SUCCEEDED');
+    let summary;
+    await eventually(async () => {
+      summary = (await request(`/api/documents/${doc.id}/summary`, { token: owner.token })).body;
+      return summary.status === 'READY';
+    }, 'the worker should summarise the document');
+    assert.deepEqual([summary.text, summary.keyPoints, summary.partial, summary.canRequest], ['Tóm tắt giả của tài liệu.', ['Ý chính thứ nhất'], false, false]);
+    assertPrivate(summary);
+    const sent = aiRequests.find((item) => JSON.stringify(item.messages).includes(body.toString('utf8').trim()));
+    assert.ok(sent, 'the stored text was sent to the AI server');
+    assert.match(sent.messages.at(-1).content, /^<document>\n/);
+    assert.equal((await request(`/api/documents/${doc.id}`, { token: owner.token })).body.summaryStatus, 'READY');
+    const row = await db.summary.findFirstOrThrow({ where: { documentId: doc.id } });
+    assert.deepEqual([row.modelId, row.promptVersion], ['fake-ai', 's1']);
+    assert.equal(await db.aIJob.count({ where: { documentId: doc.id, kind: 'SUMMARIZE', status: 'SUCCEEDED' } }), 1);
+
+    assert.equal((await request(`/api/documents/${doc.id}/summary`, { token: users.a.token })).status, 404, 'other users never see it');
+    assert.equal((await request(`/api/documents/${doc.id}/summary`, { method: 'POST', token: users.a.token })).status, 404);
+    assert.equal((await request(`/api/documents/${doc.id}/summary`, { method: 'POST', token: owner.token, requestOrigin: 'https://evil.example' })).status, 403);
+    const again = await request(`/api/documents/${doc.id}/summary`, { method: 'POST', token: owner.token });
+    assert.deepEqual([again.status, again.body.status], [202, 'READY'], 'a ready summary is not redone');
+    assert.equal(await db.aIJob.count({ where: { documentId: doc.id, kind: 'SUMMARIZE' } }), 1);
+
+    await db.summary.update({ where: { id: row.id }, data: { status: 'FAILED', text: null, keyPoints: [], errorCode: 'AI_UNAVAILABLE', modelId: null, promptVersion: null } });
+    const failed = (await request(`/api/documents/${doc.id}/summary`, { token: owner.token })).body;
+    assert.deepEqual([failed.status, failed.problem, failed.canRequest], ['FAILED', 'AI_UNAVAILABLE', true]);
+    const retry = await request(`/api/documents/${doc.id}/summary`, { method: 'POST', token: owner.token });
+    assert.deepEqual([retry.status, retry.body.status], [202, 'PENDING']);
+    await eventually(async () => (await request(`/api/documents/${doc.id}/summary`, { token: owner.token })).body.status === 'READY', 'the retry should succeed');
+
+    const image = (await upload(owner, { name: 'anh.png', data: Buffer.concat([png(), randomBytes(16)]) })).body.document;
+    assert.equal((await parsed(owner, image.id)).problem, 'IMAGE_NO_TEXT');
+    let described;
+    await eventually(async () => {
+      described = (await request(`/api/documents/${image.id}/summary`, { token: owner.token })).body;
+      return described.status === 'READY';
+    }, 'an ordinary photo should be described');
+    assert.deepEqual([described.text, described.details.setting, described.details.peopleCount, described.keyPoints], ['Ảnh giả: hai người trên bãi biển.', 'outdoor', 2, []]);
+    const sentImage = aiRequests.find((item) => JSON.stringify(item.messages).includes('data:image/png;base64,'));
+    assert.ok(sentImage, 'the decrypted photo is sent to the AI server as an image');
+    assert.equal((await db.summary.findFirstOrThrow({ where: { documentId: image.id } })).promptVersion, 'i2');
+    const photoTemplate = { ...described.details, place: 'công viên', mainObjects: ['ghế đá'], tags: ['dạo chơi'] };
+    const editedPhoto = await request(`/api/documents/${image.id}/summary`, { method: 'PUT', token: owner.token, body: { text: 'Ảnh tôi tự mô tả.', details: photoTemplate, expectedUpdatedAt: described.updatedAt } });
+    assert.deepEqual([editedPhoto.status, editedPhoto.body.details.place, editedPhoto.body.details.tags], [200, 'công viên', ['dạo chơi']]);
+    const brokenPhoto = await request(`/api/documents/${image.id}/summary`, { method: 'PUT', token: owner.token, body: { text: 'x', details: { ...photoTemplate, weather: 'mưa phùn' }, expectedUpdatedAt: editedPhoto.body.updatedAt } });
+    assert.deepEqual([brokenPhoto.status, Boolean(brokenPhoto.body.fieldErrors?.details)], [400, true]);
+    assert.equal((await request(`/api/documents/${image.id}/original`, { method: 'DELETE', token: owner.token })).status, 202);
+    const kept = (await request(`/api/documents/${image.id}/summary`, { token: owner.token })).body;
+    assert.deepEqual([kept.status, kept.canRequest, kept.text], ['READY', false, 'Ảnh tôi tự mô tả.'], 'the description stays when the original goes to the trash');
+    await db.$executeRaw`UPDATE "Summary" SET "status" = 'FAILED', "text" = NULL, "details" = NULL, "modelId" = NULL, "promptVersion" = NULL, "editedAt" = NULL, "errorCode" = 'AI_UNAVAILABLE' WHERE "documentId" = ${image.id}::uuid`;
+    assert.equal((await request(`/api/documents/${image.id}/summary`, { method: 'POST', token: owner.token })).status, 409, 'no original, nothing to describe');
+
+    const current = (await request(`/api/documents/${doc.id}/summary`, { token: owner.token })).body;
+    const put = (body, token = owner.token, requestOrigin) => request(`/api/documents/${doc.id}/summary`, { method: 'PUT', token, body, requestOrigin });
+    const edited = await put({ text: '  Bản tóm tắt tôi tự sửa.  ', keyPoints: ['Ý của tôi'], expectedUpdatedAt: current.updatedAt });
+    assert.equal(edited.status, 200);
+    assert.deepEqual([edited.body.status, edited.body.text, edited.body.keyPoints, edited.body.canRequest], ['READY', 'Bản tóm tắt tôi tự sửa.', ['Ý của tôi'], false]);
+    assert.ok(edited.body.editedAt);
+    assert.equal((await put({ text: 'Ghi đè bản cũ', expectedUpdatedAt: current.updatedAt })).status, 409, 'a stale copy never overwrites');
+    assert.equal((await put({ text: 'x', expectedUpdatedAt: edited.body.updatedAt }, users.a.token)).status, 404);
+    assert.equal((await put({ text: 'x', expectedUpdatedAt: edited.body.updatedAt }, owner.token, 'https://evil.example')).status, 403);
+    const invalid = await put({ text: '', keyPoints: Array(11).fill('ý'), expectedUpdatedAt: edited.body.updatedAt, model: 'x' });
+    assert.equal(invalid.status, 400);
+    const blank = await put({ text: '   ', expectedUpdatedAt: edited.body.updatedAt });
+    assert.deepEqual([blank.status, Boolean(blank.body.fieldErrors?.text)], [400, true]);
+    assert.equal((await put({ text: 'x', details: { setting: 'indoor' }, expectedUpdatedAt: edited.body.updatedAt })).status, 400, 'a text document has no photo template');
+    assert.equal((await request(`/api/documents/${doc.id}/summary`, { method: 'POST', token: owner.token })).body.text, 'Bản tóm tắt tôi tự sửa.', 'asking again keeps the edit');
+
+    assert.equal((await request(`/api/documents/${doc.id}`, { method: 'DELETE', token: owner.token })).status, 204);
+    assert.equal((await request(`/api/documents/${doc.id}/summary`, { token: owner.token })).status, 404, 'a document in the trash shows no summary');
+    const item = await trashItem(owner, 'DOCUMENT', 'tom-tat');
+    assert.equal((await request(`/api/trash/${item.id}`, { method: 'DELETE', token: owner.token })).status, 204);
+    assert.equal(await db.summary.count({ where: { documentId: doc.id } }), 0, 'permanent delete removes the summary at once');
   });
 
   test('trash: a folder goes in as one item and comes back with exactly what went in with it; earlier deletes stay in the trash, like Windows', async () => {
@@ -1127,8 +1286,9 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
     assert.equal((await parsed(user, doc)).status, 'SUCCEEDED');
     const version = await db.documentVersion.findFirstOrThrow({ where: { documentId: doc } });
     await db.extractedMetadata.create({ data: {
-      userId: user.id, documentId: doc, versionId: version.id, modelId: 'test', promptVersion: 'p1', schemaVersion: 1, summary: 'Tóm tắt giữ nguyên.', fields: { rent: '8000000' },
+      userId: user.id, documentId: doc, versionId: version.id, modelId: 'test', promptVersion: 'p1', schemaVersion: 1, fields: { rent: '8000000' },
     } });
+    await eventually(async () => (await request(`/api/documents/${doc}/summary`, { token: user.token })).body.status === 'READY', 'the worker should summarise it');
 
     const same = (await check(here)).body;
     assertPrivate(same);
@@ -1183,7 +1343,8 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
     assert.ok(await usage() > usedBefore, 'the new original counts against the quota');
     assert.equal(await count(), before + 1, 'no document is created');
     const reread = await parsed(user, doc, 30_000);
-    assert.deepEqual([reread.status, reread.summary], ['SUCCEEDED', 'Tóm tắt giữ nguyên.'], 'the text is read again and the summary is kept');
+    assert.deepEqual([reread.status, reread.summaryStatus], ['SUCCEEDED', 'READY'], 'the text is read again and the summary is kept');
+    assert.equal(await db.aIJob.count({ where: { documentId: doc, kind: 'SUMMARIZE' } }), 1, 'a ready summary is not made again');
     assert.ok(await db.documentChunk.count({ where: { documentId: doc } }) > 0);
     assert.deepEqual((await db.extractedMetadata.findFirstOrThrow({ where: { documentId: doc } })).fields, { rent: '8000000' });
     assert.equal(sha256((await request(`/api/documents/${doc}/original`, { token: user.token })).raw), hash);

@@ -16,9 +16,152 @@ export interface DocumentSummary {
   originalDeleting: boolean;
   updatedAt: string;
   pageCount: number | null;
-  summary: string | null;
+  summaryStatus: SummaryStatus | null;
   originalInTrash: boolean;
 }
+
+export type SummaryStatus = 'PENDING' | 'READY' | 'FAILED';
+
+export interface PhotoDetails {
+  setting: 'indoor' | 'outdoor' | 'unknown';
+  place: string | null;
+  peopleCount: number | null;
+  people: string | null;
+  weather: string | null;
+  timeOfDay: 'day' | 'night' | 'dawn_dusk' | 'unknown';
+  mainObjects: string[];
+  tags: string[];
+}
+
+export interface SummaryView {
+  status: SummaryStatus | 'NONE';
+  text: string | null;
+  keyPoints: string[];
+  details: PhotoDetails | null;
+  partial: boolean;
+  problem: string | null;
+  canRequest: boolean;
+  editedAt: string | null;
+  updatedAt: string | null;
+}
+
+export interface SummaryForm {
+  text: string;
+  keyPoints: string;
+  setting: PhotoDetails['setting'];
+  place: string;
+  peopleCount: string;
+  people: string;
+  weather: string;
+  timeOfDay: PhotoDetails['timeOfDay'];
+  mainObjects: string;
+  tags: string;
+}
+
+export interface SummaryEdit { text: string; keyPoints: string[]; details: PhotoDetails | null; expectedUpdatedAt: string | null }
+
+export const SUMMARY_TEXT_LIMIT = 4_000;
+export const SUMMARY_POINTS_LIMIT = 10;
+export const SETTING_OPTIONS: [PhotoDetails['setting'], string][] = [['unknown', 'Không rõ'], ['indoor', 'Trong nhà'], ['outdoor', 'Ngoài trời']];
+export const WEATHER_OPTIONS: [string, string][] = [
+  ['', 'Không rõ / trong nhà'], ['sunny', 'Nắng'], ['partly_cloudy', 'Có mây'], ['overcast', 'Nhiều mây, âm u'], ['rainy', 'Mưa'],
+  ['foggy', 'Sương mù'], ['snowy', 'Tuyết'], ['stormy', 'Giông bão'],
+];
+export const TIME_OPTIONS: [PhotoDetails['timeOfDay'], string][] = [['unknown', 'Không rõ'], ['day', 'Ban ngày'], ['night', 'Ban đêm'], ['dawn_dusk', 'Bình minh / hoàng hôn']];
+
+export const splitItems = (value: string, max: number) =>
+  [...new Set(value.split(/[,\n]/).map((item) => item.trim()).filter(Boolean))].slice(0, max);
+
+export function summaryForm(view: SummaryView): SummaryForm {
+  const details = view.details;
+  return {
+    text: view.text ?? '', keyPoints: view.keyPoints.join('\n'),
+    setting: details?.setting ?? 'unknown', place: details?.place ?? '', peopleCount: details?.peopleCount?.toString() ?? '',
+    people: details?.people ?? '', weather: details?.weather ?? '', timeOfDay: details?.timeOfDay ?? 'unknown',
+    mainObjects: details?.mainObjects.join(', ') ?? '', tags: details?.tags.join(', ') ?? '',
+  };
+}
+
+export function summaryEdit(form: SummaryForm, view: SummaryView, photo: boolean): { edit: SummaryEdit } | { errors: Partial<Record<keyof SummaryForm, string>> } {
+  const errors: Partial<Record<keyof SummaryForm, string>> = {};
+  const text = form.text.trim();
+  if (!text) errors.text = 'Tóm tắt không được để trống.';
+  else if (text.length > SUMMARY_TEXT_LIMIT) errors.text = `Tóm tắt tối đa ${SUMMARY_TEXT_LIMIT.toLocaleString('vi-VN')} ký tự.`;
+  const keyPoints = form.keyPoints.split('\n').map((point) => point.trim()).filter(Boolean);
+  if (keyPoints.length > SUMMARY_POINTS_LIMIT) errors.keyPoints = `Tối đa ${SUMMARY_POINTS_LIMIT} điểm, mỗi điểm một dòng.`;
+  else if (keyPoints.some((point) => point.length > 300)) errors.keyPoints = 'Mỗi điểm tối đa 300 ký tự.';
+  let details: PhotoDetails | null = null;
+  if (photo) {
+    const count = form.peopleCount.trim();
+    const peopleCount = count === '' ? null : Number(count);
+    if (peopleCount !== null && (!Number.isInteger(peopleCount) || peopleCount < 0 || peopleCount > 10_000)) errors.peopleCount = 'Số người là số nguyên từ 0 đến 10.000.';
+    if (form.place.trim().length > 120) errors.place = 'Địa điểm tối đa 120 ký tự.';
+    if (form.people.trim().length > 300) errors.people = 'Mô tả người tối đa 300 ký tự.';
+    const mainObjects = splitItems(form.mainObjects, 8);
+    const tags = splitItems(form.tags, 8);
+    if (mainObjects.some((item) => item.length > 80)) errors.mainObjects = 'Mỗi chủ thể tối đa 80 ký tự.';
+    if (tags.some((item) => item.length > 40)) errors.tags = 'Mỗi từ khóa tối đa 40 ký tự.';
+    details = {
+      setting: form.setting, place: form.place.trim() || null, peopleCount, people: peopleCount ? form.people.trim() || null : null,
+      weather: form.setting === 'indoor' ? null : form.weather || null, timeOfDay: form.timeOfDay, mainObjects, tags,
+    };
+  }
+  if (Object.keys(errors).length) return { errors };
+  return { edit: { text, keyPoints: photo ? [] : keyPoints, details, expectedUpdatedAt: view.updatedAt } };
+}
+
+
+export type SummaryState =
+  | { kind: 'ready'; text: string; keyPoints: string[]; partial: boolean; photo: PhotoView | null }
+  | { kind: 'working'; message: string }
+  | { kind: 'missing'; message: string; canRequest: boolean };
+
+export interface PhotoFact { label: string; value: string }
+export interface PhotoView { facts: PhotoFact[]; people: string | null; lists: { label: string; items: string[] }[] }
+
+const SETTING_LABELS: Record<string, string> = { indoor: 'Trong nhà', outdoor: 'Ngoài trời' };
+const WEATHER_LABELS: Record<string, string> = {
+  sunny: 'Nắng', partly_cloudy: 'Có mây', overcast: 'Nhiều mây, âm u', rainy: 'Mưa', foggy: 'Sương mù', snowy: 'Tuyết', stormy: 'Giông bão',
+};
+const TIME_LABELS: Record<string, string> = { day: 'Ban ngày', night: 'Ban đêm', dawn_dusk: 'Bình minh / hoàng hôn' };
+
+export function photoView(details: PhotoDetails): PhotoView {
+  const count = details.peopleCount === null ? null
+    : details.peopleCount === 0 ? 'Không có người' : `${details.peopleCount.toLocaleString('vi-VN')} người`;
+  const facts: [string, string | null | undefined][] = [
+    ['Không gian', SETTING_LABELS[details.setting]],
+    ['Địa điểm', details.place],
+    ['Số người', count],
+    ['Thời tiết', details.weather ? WEATHER_LABELS[details.weather] ?? details.weather : null],
+    ['Thời điểm', TIME_LABELS[details.timeOfDay]],
+  ];
+  return {
+    facts: facts.filter((fact): fact is [string, string] => Boolean(fact[1])).map(([label, value]) => ({ label, value })),
+    people: details.peopleCount ? details.people : null,
+    lists: [
+      { label: 'Chủ thể chính', items: details.mainObjects },
+      { label: 'Từ khóa', items: details.tags },
+    ].filter((list) => list.items.length > 0),
+  };
+}
+
+export function summaryState(view: SummaryView, document: Pick<DocumentSummary, 'status' | 'problem'>): SummaryState {
+  if (view.status === 'READY' && view.text) {
+    return { kind: 'ready', text: view.text, keyPoints: view.keyPoints, partial: view.partial, photo: view.details ? photoView(view.details) : null };
+  }
+  if (view.status === 'PENDING') return { kind: 'working', message: isPhotoDocument(document) ? 'Đang mô tả ảnh…' : 'Đang tóm tắt tài liệu…' };
+  if (view.status === 'NONE' && isProcessing(document)) return { kind: 'working', message: 'Tài liệu đang được đọc nội dung; tóm tắt sẽ có ngay sau đó.' };
+  if (view.status === 'FAILED') {
+    if (view.problem === 'NO_TEXT') return { kind: 'missing', message: 'Tài liệu không còn nội dung chữ để tóm tắt.', canRequest: view.canRequest };
+    if (view.problem === 'NO_SOURCE') return { kind: 'missing', message: 'Ảnh không còn bản gốc nên không mô tả được.', canRequest: view.canRequest };
+    if (view.problem === 'IMAGE_TOO_LARGE') return { kind: 'missing', message: 'Ảnh lớn hơn 20 MB nên không mô tả tự động.', canRequest: false };
+    return { kind: 'missing', message: 'Chưa tóm tắt được do máy chủ AI không phản hồi hoặc trả kết quả lỗi.', canRequest: view.canRequest };
+  }
+  if (view.canRequest) return { kind: 'missing', message: isPhotoDocument(document) ? 'Ảnh chưa có mô tả.' : 'Tài liệu chưa có tóm tắt.', canRequest: true };
+  return { kind: 'missing', message: 'Tài liệu này không có nội dung chữ nên không tóm tắt được.', canRequest: false };
+}
+
+const isPhotoDocument = (document: Pick<DocumentSummary, 'problem'>) => document.problem === 'IMAGE_NO_TEXT';
 
 export const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
@@ -60,6 +203,7 @@ const problemMessages: Record<string, string> = {
   TOO_MANY_PAGES: 'Tài liệu dài quá 1.000 trang.',
   OCR_TOO_MANY_PAGES: 'Bản scan quá dài để nhận dạng chữ tự động.',
   NO_DOCUMENT_TEXT: 'Tệp chỉ có hình ảnh, không có nội dung chữ.',
+  OCR_UNAVAILABLE: 'Máy chủ nhận dạng chữ (OCR) tạm thời không phản hồi. DocFlow sẽ tự đọc lại sau ít phút, không cần tải lại.',
   TEXT_TOO_LONG: 'Nội dung quá dài (hơn 2 triệu ký tự).',
   FILE_TOO_COMPLEX: 'Tệp quá phức tạp để đọc trong thời gian cho phép.',
   SOURCE_UNAVAILABLE: 'Bản tạm của tệp không còn nên chưa đọc được. Hãy tải lại đúng tệp này để xử lý tiếp.',
@@ -177,6 +321,17 @@ export const documentsApi = {
   },
   remove(id: string) {
     return authClient.request<void>(`/documents/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  },
+  summary(id: string, userId: string) {
+    return authClient.request<SummaryView>(`/documents/${encodeURIComponent(id)}/summary`, {}, { asUser: userId });
+  },
+  editSummary(id: string, userId: string, edit: SummaryEdit) {
+    return authClient.request<SummaryView>(`/documents/${encodeURIComponent(id)}/summary`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(edit),
+    }, { asUser: userId });
+  },
+  requestSummary(id: string, userId: string) {
+    return authClient.request<SummaryView>(`/documents/${encodeURIComponent(id)}/summary`, { method: 'POST' }, { asUser: userId });
   },
   deleteOriginal(id: string) {
     return authClient.request<DocumentSummary>(`/documents/${encodeURIComponent(id)}/original`, { method: 'DELETE' });

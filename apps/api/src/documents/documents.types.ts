@@ -1,4 +1,4 @@
-import { ParseState } from '@prisma/client';
+import { ParseState, SummaryStatus } from '@prisma/client';
 import { DuplicateCheck } from './duplicates';
 
 export const MAX_UPLOAD_MB = 50;
@@ -18,7 +18,7 @@ export interface DocumentSummary {
   originalDeleting: boolean;
   updatedAt: Date;
   pageCount: number | null;
-  summary: string | null;
+  summaryStatus: SummaryStatus | null;
   originalInTrash: boolean;
 }
 

@@ -28,6 +28,9 @@ export class RetentionService {
     const chunks = await db.$executeRaw`
       DELETE FROM "DocumentChunk" c USING "Document" d
       WHERE c."documentId" = d."id" AND ${purged}`;
+    const summaries = await db.$executeRaw`
+      DELETE FROM "Summary" s USING "Document" d
+      WHERE s."documentId" = d."id" AND ${purged}`;
     const metadata = await db.$executeRaw`
       UPDATE "ExtractedMetadata" m
       SET "summary" = NULL,
@@ -38,7 +41,7 @@ export class RetentionService {
       FROM "Document" d
       WHERE m."documentId" = d."id" AND ${purged}
         AND (m."summary" IS NOT NULL OR jsonb_path_exists(m."evidence", '$.*.quote'))`;
-    return chunks + metadata;
+    return chunks + summaries + metadata;
   }
 
   async deletePendingBlobs(userId?: string, limit = 200): Promise<{ deleted: number; failed: number }> {

@@ -1,7 +1,5 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
-import { ParseState } from '@prisma/client';
-import { Writable } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
+import { ParseState, Prisma } from '@prisma/client';
 import { FileVault } from '../crypto/file-vault.service';
 import { lockUserFiles } from '../database/locks';
 import { PrismaService } from '../database/prisma.service';
@@ -9,7 +7,10 @@ import { ClaimedJob, JobQueue } from '../jobs/job-queue.service';
 import { IMAGE_MIME_TYPES } from '../documents/file-type';
 import { OcrClient, OcrError } from '../ocr/ocr-client';
 import { DocumentUnavailableError, RetentionService } from '../retention/retention.service';
-import { ObjectNotFoundError, ObjectStorage } from '../storage/object-storage';
+import { ObjectStorage } from '../storage/object-storage';
+import { readOriginal } from '../storage/read-original';
+import { queueSummary } from '../summary/summary.service';
+import { PHOTO_PROMPT_VERSION, SUMMARY_PROMPT_VERSION } from '../summary/summary-text';
 import { CHUNKER_VERSION, chunkText } from './chunker';
 import { extractPages, ParserCrashedError } from './text-extract';
 import { assertRawLength, assessText, normalizePages, parserVersion, ParserFailedError, UnsupportedCode, UnsupportedDocumentError } from './text';
@@ -133,31 +134,14 @@ export class ParseService {
     await this.store({ userId: job.userId, documentId: job.documentId, versionId: job.versionId }, { kind: 'failed', code });
   }
 
-  private async read(key: string, keyRef: string, context: { copyId: string; userId: string }, expectedBytes: number): Promise<Buffer> {
-    const parts: Buffer[] = [];
-    let total = 0;
-    const sink = new Writable({
-      write(chunk: Buffer, _encoding, callback) {
-        total += chunk.length;
-        if (total > expectedBytes) return callback(new Error('SOURCE_CORRUPT'));
-        parts.push(chunk);
-        callback();
-      },
-    });
-    try {
-      await pipeline(await this.storage.get(key), this.vault.openStream(keyRef, context), sink);
-    } catch (error) {
-      for (const part of parts) part.fill(0);
-      if (error instanceof ObjectNotFoundError) throw new Error('SOURCE_MISSING');
-      throw new Error('SOURCE_UNREADABLE');
-    }
-    const file = Buffer.concat(parts, total);
-    for (const part of parts) part.fill(0);
-    if (total !== expectedBytes) {
-      file.fill(0);
-      throw new Error('SOURCE_CORRUPT');
-    }
-    return file;
+  private read(key: string, keyRef: string, context: { copyId: string; userId: string }, expectedBytes: number): Promise<Buffer> {
+    return readOriginal(this.storage, this.vault, key, keyRef, context, expectedBytes);
+  }
+
+  private async queueSummaryOnce(transaction: Prisma.TransactionClient, target: Target, prompt: string): Promise<void> {
+    const summary = await transaction.summary.findUnique({ where: { versionId: target.versionId }, select: { status: true } });
+    if (summary?.status === 'READY') return;
+    await queueSummary(transaction, this.jobs, target, `summarize:${target.versionId}:${prompt}`);
   }
 
   private async store(target: Target, outcome: Outcome, job?: ClaimedJob): Promise<void> {
@@ -183,6 +167,7 @@ export class ParseService {
           where: { id: versionId },
           data: { parseState: 'UNSUPPORTED', parseErrorCode: outcome.code, parserVersion: parserVersion(this.ocr.enabled), pageCount: null, charCount: null },
         });
+        if (outcome.code === 'IMAGE_NO_TEXT') await this.queueSummaryOnce(transaction, target, PHOTO_PROMPT_VERSION);
       } else {
         const chunks = chunkText(outcome.text, outcome.pageStarts);
         await transaction.documentChunk.createMany({
@@ -195,6 +180,7 @@ export class ParseService {
             pageCount: outcome.pageCount, charCount: outcome.text.length,
           },
         });
+        if (chunks.length) await this.queueSummaryOnce(transaction, target, SUMMARY_PROMPT_VERSION);
       }
     }, STORE_TRANSACTION);
   }

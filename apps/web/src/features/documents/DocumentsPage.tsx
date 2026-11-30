@@ -45,8 +45,9 @@ function shortDate(value: string): string {
   return `${day}/${date.getFullYear()}`;
 }
 
-function statusTone(item: DocumentSummary): 'done' | 'waiting' | 'problem' {
+function statusTone(item: DocumentSummary): 'done' | 'waiting' | 'problem' | 'muted' {
   if (isProcessing(item)) return 'waiting';
+  if (item.problem === 'IMAGE_NO_TEXT') return 'muted';
   return item.status === 'SUCCEEDED' ? 'done' : 'problem';
 }
 
@@ -143,6 +144,7 @@ export function DocumentsPage({ user }: { user: User }) {
       setFileType(undefined);
       setSort('created');
       setDialog(null);
+      setSummaryOf(null);
       setNotice('');
     }
     refreshUsage();
@@ -715,7 +717,7 @@ export function DocumentsPage({ user }: { user: User }) {
         </div>
       </div>
       {questions.length > 0 && !uploads.some(isRunning) && <DuplicateDialog key={questions.map((question) => question.key).join(',')} questions={questions} onSubmit={answer} />}
-      {summaryOf && <SummaryDialog document={summaryOf} onClose={() => setSummaryOf(null)} />}
+      {summaryOf && <SummaryDialog key={summaryOf.id} document={summaryOf} userId={user.id} onClose={() => setSummaryOf(null)} />}
       {dialog?.kind === 'create' && <FolderFormDialog path={pathOf(folders, dialog.parentId)}
         onSubmit={(folderName, purpose, parentId) => createFolder(parentId, folderName, purpose)} onClose={() => setDialog(null)} />}
       {dialog?.kind === 'edit' && <FolderFormDialog folder={dialog.folder}
