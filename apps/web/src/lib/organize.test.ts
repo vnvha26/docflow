@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { confirmPayload, movesNotice, newMoves, reviewRows, suggestionLabel, undoNotice } from './organize.ts';
+import { confirmLabel, confirmPayload, movesNotice, newMoves, reviewRows, suggestionLabel, undoNotice } from './organize.ts';
 import type { OrganizeView, RecentMove, ReviewGroup } from './organize.ts';
 
 const move = (id: string, folderPath: string): RecentMove => ({
@@ -57,4 +57,14 @@ test('undo messages', () => {
   assert.equal(undoNotice({ undone: 2, skipped: 0 }), 'Đã đưa 2 tệp về “Chưa phân loại”.');
   assert.equal(undoNotice({ undone: 1, skipped: 1 }), 'Đã đưa 1 tệp về “Chưa phân loại”. 1 tệp đã được bạn chuyển chỗ khác nên giữ nguyên.');
   assert.equal(undoNotice({ undone: 0, skipped: 1 }), 'Tệp đã được bạn chuyển chỗ khác nên giữ nguyên.');
+});
+
+test('confirm button label tells how many files move and how many stay', () => {
+  const rows = reviewRows(view);
+  assert.equal(confirmLabel([], {}), 'Xác nhận');
+  assert.equal(confirmLabel([rows[0]], {}), 'Xếp tệp này');
+  assert.equal(confirmLabel([rows[0]], { a: 'skip' }), 'Giữ ở “Chưa phân loại”');
+  assert.equal(confirmLabel(rows, {}), 'Xếp 3 tệp');
+  assert.equal(confirmLabel(rows, { c: 'skip' }), 'Xếp 2 tệp · giữ lại 1');
+  assert.equal(confirmLabel(rows, { a: 'skip', b: 'skip', c: 'skip' }), 'Giữ nguyên 3 tệp');
 });

@@ -24,6 +24,7 @@ export function DocumentOptions({ document, onChange, onRemove, onRename, onMove
   const [removing, setRemoving] = useState<Layer | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [error, setError] = useState('');
+  const [flipUp, setFlipUp] = useState(false);
   const menu = useRef<HTMLDetailsElement>(null);
   const available: Layer[] = [
     ...(document.originalAvailable && !isProcessing(document) ? ['original' as const] : []),
@@ -42,10 +43,13 @@ export function DocumentOptions({ document, onChange, onRemove, onRename, onMove
   }, []);
 
   function toggled() {
-    if (!menu.current?.open) { setError(''); return; }
+    const details = menu.current;
+    if (!details?.open) { setError(''); return; }
     for (const other of window.document.querySelectorAll<HTMLDetailsElement>('details.document-menu[open]')) {
-      if (other !== menu.current) other.open = false;
+      if (other !== details) other.open = false;
     }
+    const rect = details.getBoundingClientRect();
+    setFlipUp(window.innerHeight - rect.bottom < 230 && rect.top > 230);
   }
 
   function leave(action: () => void) {
@@ -83,7 +87,7 @@ export function DocumentOptions({ document, onChange, onRemove, onRename, onMove
 
   return <details ref={menu} className="document-menu" onToggle={toggled}>
     <summary aria-label={`Tùy chọn cho ${document.title}`} title="Tùy chọn"><Icon name="more" size={18} /></summary>
-    <div className="document-menu-body">
+    <div className={`document-menu-body${flipUp ? ' flip-up' : ''}`}>
       <button type="button" className="text-button menu-item" onClick={() => leave(onRename)}>Đổi tên…</button>
       <button type="button" className="text-button menu-item" onClick={() => leave(onMove)}>Chuyển tới…</button>
       {document.originalAvailable && <button type="button" className="text-button menu-item" onClick={download} disabled={downloading}>

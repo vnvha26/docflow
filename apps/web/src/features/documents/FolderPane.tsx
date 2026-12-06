@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import type { DragEvent } from 'react';
 import { Icon } from '../../components/Brand';
+import { formatBytes } from '../../lib/documents';
+import type { StorageUsage } from '../../lib/documents';
 import { flattenTree, pathOf, UNFILED } from '../../lib/folders';
 import type { FolderTree } from '../../lib/folders';
 import { folderContents } from '../../lib/trash';
@@ -24,6 +26,7 @@ export const hasFiles = (event: DragEvent) => Array.from(event.dataTransfer.type
 interface Props {
   tree: FolderTree | null;
   view: string;
+  usage: StorageUsage | null;
   onSelect: (view: string) => void;
   onCreate: () => void;
   accepts: (target: string, files: boolean) => boolean;
@@ -37,7 +40,7 @@ export type FolderAction = 'create' | 'edit' | 'move' | 'delete';
 const MENU_WIDTH = 230;
 const MENU_HEIGHT = 176;
 
-export function FolderPane({ tree, view, onSelect, onCreate, accepts, onDrop, onDragFolder, onAction, mayNest }: Props) {
+export function FolderPane({ tree, view, usage, onSelect, onCreate, accepts, onDrop, onDragFolder, onAction, mayNest }: Props) {
   const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null);
   const [stored, setStored] = useState(readStored);
   const [over, setOver] = useState<string | null>(null);
@@ -45,6 +48,7 @@ export function FolderPane({ tree, view, onSelect, onCreate, accepts, onDrop, on
   const collapsed = new Set(stored.collapsed);
   const parents = new Set(folders.map((folder) => folder.parentId).filter(Boolean));
   const rows = flattenTree(folders).filter(({ folder }) => !pathOf(folders, folder.parentId).some((ancestor) => collapsed.has(ancestor.id)));
+  const usagePercent = usage ? Math.min(100, (usage.encryptedBytes / usage.quotaBytes) * 100) : 0;
 
   useEffect(() => {
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(stored)); } catch { return; }
@@ -136,6 +140,16 @@ export function FolderPane({ tree, view, onSelect, onCreate, accepts, onDrop, on
       {!stored.hidden && rows.length > 0 && <li className="folder-divider" aria-hidden="true" />}
       {!stored.hidden && rows.map(({ folder, depth }) => item(folder.id, folder.name, folderContents(folders, folder.id).documents, depth, 'folder', parents.has(folder.id)))}
     </ul>
+    {usage && <div className="pane-storage">
+      <div className="pane-storage-row">
+        <span><Icon name="lock" size={13} />Bản gốc mã hóa</span>
+        <strong>{formatBytes(usage.encryptedBytes)}</strong>
+      </div>
+      <div className="usage-bar" role="meter" aria-label="Dung lượng bản gốc" aria-valuemin={0} aria-valuemax={usage.quotaBytes} aria-valuenow={usage.encryptedBytes}>
+        <span style={{ width: `${Math.max(usagePercent, usage.encryptedBytes > 0 ? 2 : 0)}%` }} />
+      </div>
+      <small>Hạn mức {formatBytes(usage.quotaBytes)}</small>
+    </div>}
     {menu && <div className="document-menu-body context-menu" role="menu" style={{ left: menu.x, top: menu.y, width: MENU_WIDTH }}>
       <button type="button" role="menuitem" className="text-button menu-item" disabled={!mayNest(menu.id)} onClick={() => choose('create')}>Thư mục con mới…</button>
       <button type="button" role="menuitem" className="text-button menu-item" onClick={() => choose('edit')}>Sửa tên và mục đích…</button>

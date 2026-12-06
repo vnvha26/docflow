@@ -49,3 +49,16 @@ test('duplicates: waiting for a choice, then supplemented, restored or skipped',
   });
   assert.equal(summarizeUploads([item('a', 'duplicate'), item('b', 'duplicate')])?.text, 'Bỏ qua 2 tệp đã có.');
 });
+
+test('upload progress percentage is shown for single and multi-file uploads when available', () => {
+  assert.deepEqual(summarizeUploads([{ key: 'a', name: 'to.pdf', state: 'uploading', progress: 45 }]), {
+    tone: 'busy', text: 'Đang tải lên “to.pdf” (45%)…', details: [], progress: 45,
+  });
+  assert.deepEqual(summarizeUploads([
+    item('a', 'done'),
+    { key: 'b', name: 'b.pdf', state: 'uploading', progress: 50 },
+    item('c', 'waiting'),
+  ]), {
+    tone: 'busy', text: 'Đang tải lên 2/3 tệp (50%)…', details: [], progress: 50,
+  });
+});

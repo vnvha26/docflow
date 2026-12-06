@@ -71,6 +71,15 @@ export function confirmPayload(rows: ReviewRow[], choices: Record<string, RowCho
   return { items, newFolders };
 }
 
+export function confirmLabel(rows: readonly ReviewRow[], choices: Record<string, RowChoice>): string {
+  if (!rows.length) return 'Xác nhận';
+  const moving = rows.filter((row) => (choices[row.suggestionId] ?? 'suggested') !== 'skip').length;
+  const skipped = rows.length - moving;
+  if (moving === 0) return rows.length === 1 ? 'Giữ ở “Chưa phân loại”' : `Giữ nguyên ${rows.length} tệp`;
+  if (skipped === 0) return rows.length === 1 ? 'Xếp tệp này' : `Xếp ${moving} tệp`;
+  return `Xếp ${moving} tệp · giữ lại ${skipped}`;
+}
+
 export function undoNotice(result: UndoResult): string {
   if (!result.undone) return 'Tệp đã được bạn chuyển chỗ khác nên giữ nguyên.';
   const done = `Đã đưa ${result.undone} tệp về ${UNFILED}.`;
