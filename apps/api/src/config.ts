@@ -66,7 +66,14 @@ export interface ApiConfig {
   organize: OrganizeConfig;
 }
 
-export interface OrganizeConfig { matchMin: number; autoMin: number; clusterMin: number; shortlist: number; waitSeconds: number }
+export interface OrganizeConfig {
+  matchMin: number;
+  autoMin: number;
+  autoMargin: number;
+  clusterMin: number;
+  shortlist: number;
+  waitSeconds: number;
+}
 
 function ratio(value: string | undefined, fallback: number, name: string): number {
   const parsed = Number(value?.trim() || fallback);
@@ -80,6 +87,7 @@ export function readOrganizeConfig(env: NodeJS.ProcessEnv): OrganizeConfig {
   return {
     matchMin: ratio(env.ORGANIZE_MATCH_MIN, 0.45, 'ORGANIZE_MATCH_MIN'),
     autoMin: ratio(env.ORGANIZE_AUTO_MIN, 0.6, 'ORGANIZE_AUTO_MIN'),
+    autoMargin: ratio(env.ORGANIZE_AUTO_MARGIN, 0.06, 'ORGANIZE_AUTO_MARGIN'),
     clusterMin: ratio(env.ORGANIZE_CLUSTER_MIN, 0.5, 'ORGANIZE_CLUSTER_MIN'),
     shortlist,
     waitSeconds: positiveNumber(env.ORGANIZE_WAIT_SECONDS, 120, 'ORGANIZE_WAIT_SECONDS'),

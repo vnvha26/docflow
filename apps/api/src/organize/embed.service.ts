@@ -12,7 +12,7 @@ export const EMBED_ATTEMPTS = 3;
 export const ORGANIZE_PRIORITY = -2;
 export const ORGANIZE_ATTEMPTS = 3;
 const EMBED_LEASE_SECONDS = 300;
-const EXCERPT_CHUNKS = 5;
+export const EXCERPT_CHUNKS = 5;
 
 interface Target { userId: string; documentId: string; versionId: string }
 
@@ -20,11 +20,19 @@ export async function queueEmbed(db: Prisma.TransactionClient, jobs: JobQueue, t
   await jobs.enqueue(db, { ...target, kind: 'EMBED', idempotencyKey, priority: EMBED_PRIORITY, maxAttempts: EMBED_ATTEMPTS });
 }
 
-export async function queueOrganize(db: Prisma.TransactionClient, jobs: JobQueue, userId: string): Promise<void> {
+export async function queueOrganize(db: Prisma.TransactionClient, jobs: JobQueue, userId: string, availableAt?: Date): Promise<void> {
+  const now = new Date();
+  if (!availableAt && db.aIJob.updateMany) {
+    await db.aIJob.updateMany({
+      where: { userId, kind: 'ORGANIZE', status: 'QUEUED', availableAt: { gt: now } },
+      data: { availableAt: now, updatedAt: now },
+    });
+  }
   const waiting = await db.aIJob.count({ where: { userId, kind: 'ORGANIZE', status: { in: ['QUEUED', 'FAILED'] } } });
   if (waiting) return;
   await jobs.enqueue(db, {
     userId, kind: 'ORGANIZE', idempotencyKey: `organize:${userId}:${randomUUID()}`, priority: ORGANIZE_PRIORITY, maxAttempts: ORGANIZE_ATTEMPTS,
+    ...(availableAt ? { availableAt } : {}),
   });
 }
 
@@ -80,6 +88,14 @@ export class EmbedService {
         this.logger.log(`Vector version ${target.versionId}: ${vector.length} chiều.`);
       }
       if (document.organizeRequestedAt) await queueOrganize(transaction, this.jobs, target.userId);
+    });
+  }
+
+  async markFailed(job: ClaimedJob): Promise<void> {
+    if (!job.documentId) return;
+    await this.prisma.document.updateMany({
+      where: { id: job.documentId, userId: job.userId, organizeRequestedAt: { not: null } },
+      data: { organizeRequestedAt: null },
     });
   }
 }

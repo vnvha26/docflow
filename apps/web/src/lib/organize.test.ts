@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { confirmLabel, confirmPayload, movesNotice, newMoves, reviewRows, suggestionLabel, undoNotice } from './organize.ts';
+import {
+  confirmLabel, confirmPayload, movesNotice, newFolderParent, newMoves, reviewRows, runNotice, suggestionLabel, undoNotice,
+} from './organize.ts';
 import type { OrganizeView, RecentMove, ReviewGroup } from './organize.ts';
 
 const move = (id: string, folderPath: string): RecentMove => ({
@@ -67,4 +69,20 @@ test('confirm button label tells how many files move and how many stay', () => {
   assert.equal(confirmLabel(rows, {}), 'Xếp 3 tệp');
   assert.equal(confirmLabel(rows, { c: 'skip' }), 'Xếp 2 tệp · giữ lại 1');
   assert.equal(confirmLabel(rows, { a: 'skip', b: 'skip', c: 'skip' }), 'Giữ nguyên 3 tệp');
+});
+
+test('changing the parent of a suggested new folder updates the label and sends newFolders even without renaming', () => {
+  const rows = reviewRows(view);
+  const paths = new Map([['p1', 'Ảnh'], ['p2', 'Tài liệu cá nhân']]);
+  assert.equal(newFolderParent(rows[1].group, {}), 'p1');
+  assert.equal(newFolderParent(rows[1].group, { g1: null }), null);
+  assert.equal(suggestionLabel(rows[1], {}, { g1: 'p2' }, paths), 'Tài liệu cá nhân / Chuyến đi Đà Lạt (thư mục mới)');
+  assert.equal(suggestionLabel(rows[1], {}, { g1: null }, paths), 'Chuyến đi Đà Lạt (thư mục mới)');
+  assert.deepEqual(confirmPayload(rows, {}, {}, { g1: null }).newFolders, [
+    { groupKey: 'g1', name: 'Chuyến đi Đà Lạt', parentId: null },
+  ]);
+  assert.deepEqual(confirmPayload(rows, {}, {}, { g1: 'p1' }).newFolders, [], 'unchanged parent is not sent');
+  assert.equal(runNotice({ queued: 3, skipped: 0 }), 'Đang đọc và phân loại 3 tài liệu…');
+  assert.equal(runNotice({ queued: 0, skipped: 2 }), 'Các tài liệu đã chọn đều đã nằm trong thư mục.');
+  assert.equal(runNotice({ queued: 0, skipped: 0 }), 'Không có tài liệu nào chưa phân loại cần xếp.');
 });

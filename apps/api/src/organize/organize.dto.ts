@@ -68,3 +68,16 @@ export class ConfirmSuggestionsDto {
   @Type(() => NewFolderDto)
   newFolders?: NewFolderDto[];
 }
+
+export class RunOrganizeDto {
+  @ApiPropertyOptional({
+    type: [String], format: 'uuid', maxItems: MAX_SUGGESTIONS,
+    description: 'Danh sách tài liệu cần phân loại; bỏ trống = phân loại các tài liệu đang ở Chưa phân loại.',
+  })
+  @IsOptional()
+  @IsArray({ message: 'Danh sách tài liệu không hợp lệ.' })
+  @ArrayMinSize(1, { message: 'Chọn ít nhất một tài liệu.' })
+  @ArrayMaxSize(MAX_SUGGESTIONS, { message: `Mỗi lần phân loại tối đa ${MAX_SUGGESTIONS} tài liệu.` })
+  @IsUUID(undefined, { each: true, message: 'Tài liệu không hợp lệ.' })
+  documentIds?: string[];
+}

@@ -13,7 +13,7 @@ import { sha256Hex } from '../../lib/duplicates';
 import type { DuplicateCheck, DuplicateChoice } from '../../lib/duplicates';
 import { canCreateIn, childrenOf, foldersApi, MAX_FOLDER_DEPTH, moveProblem, pathLabel, pathOf, UNFILED } from '../../lib/folders';
 import type { Folder, FolderTree } from '../../lib/folders';
-import { movesNotice, newMoves, organizeApi, undoNotice } from '../../lib/organize';
+import { movesNotice, newMoves, organizeApi, reviewRows, runNotice, undoNotice } from '../../lib/organize';
 import type { OrganizeView, RecentMove } from '../../lib/organize';
 import { folderContents, trashApi, undoTargets } from '../../lib/trash';
 import type { Undo } from '../../lib/trash';
@@ -113,7 +113,10 @@ export function DocumentsPage({ user }: { user: User }) {
   const [autoNotice, setAutoNotice] = useState('');
   const [autoMoved, setAutoMoved] = useState<string[] | null>(null);
   const [undoingAuto, setUndoingAuto] = useState(false);
+  const [runningOrganize, setRunningOrganize] = useState(false);
   const seenMoves = useRef<RecentMove[] | null>(null);
+  const seenWaiting = useRef<number | null>(null);
+  const seenReview = useRef<number>(0);
   const [params, setParams] = useSearchParams();
   const requested = params.get('folder');
   const view = requested === UNFILED || (requested && FOLDER_ID.test(requested)) ? requested.toLowerCase() : ALL;
@@ -150,13 +153,27 @@ export function DocumentsPage({ user }: { user: User }) {
     organizeApi.view(owner).then((next) => {
       if (currentUser.current !== owner) return;
       const moves = newMoves(seenMoves.current, next.recent);
+      const prevWaiting = seenWaiting.current;
+      const prevReview = seenReview.current;
+      const nextReview = reviewRows(next).length;
       seenMoves.current = next.recent;
+      seenWaiting.current = next.waiting;
+      seenReview.current = nextReview;
       setOrganize(next);
-      if (!moves.length) return;
-      setAutoNotice(movesNotice(moves));
-      setAutoMoved(moves.map((item) => item.suggestionId));
-      setReload((value) => value + 1);
-      refreshTree();
+      if (moves.length) {
+        setAutoNotice(movesNotice(moves));
+        setAutoMoved(moves.map((item) => item.suggestionId));
+        setReload((value) => value + 1);
+        refreshTree();
+        return;
+      }
+      if (prevWaiting !== null && prevWaiting > 0 && next.waiting === 0) {
+        if (nextReview <= prevReview) {
+          setAutoNotice('Không tìm thấy thư mục phù hợp; tài liệu được giữ ở “Chưa phân loại”.');
+          setAutoMoved(null);
+        }
+        setReload((value) => value + 1);
+      }
     }).catch(() => undefined);
   }, [user.id, refreshTree]);
 
@@ -179,6 +196,8 @@ export function DocumentsPage({ user }: { user: User }) {
       setAutoNotice('');
       setAutoMoved(null);
       seenMoves.current = null;
+      seenWaiting.current = null;
+      seenReview.current = 0;
     }
     refreshUsage();
     refreshTree();
@@ -422,6 +441,25 @@ export function DocumentsPage({ user }: { user: User }) {
     }).catch(() => undefined);
   }
 
+  async function runOrganizeNow(documentIds?: string[]) {
+    setRunningOrganize(true);
+    setError('');
+    try {
+      const result = await organizeApi.run(user.id, documentIds);
+      setAutoNotice(runNotice(result));
+      setAutoMoved(null);
+      if (documentIds?.length) setSelected([]);
+      if (result.queued > 0) {
+        setReload((value) => value + 1);
+        refreshOrganize();
+      }
+    } catch (failure) {
+      if (!(failure instanceof StaleSessionError)) setError(failureMessage(failure, 'Chưa thể chạy phân loại lúc này. Vui lòng thử lại.'));
+    } finally {
+      setRunningOrganize(false);
+    }
+  }
+
   async function undoAutoMoves() {
     if (!autoMoved) return;
     setUndoingAuto(true);
@@ -608,6 +646,7 @@ export function DocumentsPage({ user }: { user: User }) {
   }
 
   const chosen = selected.filter((id) => documents.some((known) => known.id === id));
+  const chosenUnfiled = documents.filter((known) => chosen.includes(known.id) && known.folderId === null && !known.organizing).map((known) => known.id);
   const allChosen = documents.length > 0 && chosen.length === documents.length;
   const hasModal = Boolean(dialog || summaryOf || questions.length);
   const marquee = useMarquee(documents.length > 0 && !hasModal, chosen, setSelected);
@@ -728,6 +767,11 @@ export function DocumentsPage({ user }: { user: User }) {
               { label: 'Chuyển tới…', onSelect: () => setDialog({ kind: 'move-folder', folder: openFolder }) },
               { label: 'Xóa thư mục', onSelect: () => deleteNow(removeFolder(openFolder)), danger: true, hint: 'Thư mục và mọi thứ bên trong vào thùng rác; khôi phục được trong 30 ngày.' },
             ]} />}
+            {view === UNFILED && (tree?.unfiledCount ?? 0) > 0 && <button type="button" className="button-secondary auto-upload-compact"
+              disabled={runningOrganize || organizing} onClick={() => void runOrganizeNow()}
+              title="Đọc và xếp các tài liệu đang ở Chưa phân loại vào thư mục phù hợp">
+              {runningOrganize ? 'Đang xếp…' : 'Tự phân loại'}
+            </button>}
             {openFolder && <button type="button" className="button-secondary auto-upload-compact" onClick={() => autoInput.current?.click()}
               title="Tải tệp ra ngoài cùng để DocFlow tự đọc và xếp vào thư mục phù hợp">
               <Icon name="upload" size={15} />Tự phân loại…
@@ -764,6 +808,12 @@ export function DocumentsPage({ user }: { user: User }) {
           </div>}
           {showBar && <div className="bulk-bar" role="group" aria-label="Thao tác với tài liệu đã chọn">
             <strong>Đã chọn {chosen.length} tài liệu</strong>
+            {chosenUnfiled.length > 0 && <button type="button" className="action-button" disabled={runningOrganize}
+              title="Đề xuất hoặc tự xếp các tài liệu chưa phân loại đang chọn"
+              aria-label={`Tự phân loại ${chosenUnfiled.length} tài liệu chưa xếp`}
+              onClick={() => void runOrganizeNow(chosenUnfiled)}>
+              <Icon name="summary" size={15} /><span>Tự phân loại</span>
+            </button>}
             <button type="button" className="action-button" title="Chuyển tới thư mục…" aria-label={`Chuyển ${chosen.length} tài liệu đã chọn tới thư mục`} onClick={() => setDialog({ kind: 'move-many', ids: chosen })}><Icon name="folder" size={15} /><span>Chuyển…</span></button>
             <button type="button" className="action-button bulk-danger" title="Xóa — vào thùng rác; khôi phục được trong 30 ngày (Delete)" aria-label={`Xóa ${chosen.length} tài liệu đã chọn`} onClick={() => deleteNow(removeDocuments(chosen))}><Icon name="trash" size={15} /><span>Xóa</span></button>
             <button type="button" className="action-button icon-only bulk-clear" title="Bỏ chọn (Esc)" aria-label="Bỏ chọn" onClick={() => setSelected([])}><Icon name="close" size={16} /></button>

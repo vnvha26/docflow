@@ -1,10 +1,11 @@
 import { Body, Controller, Get, HttpCode, Inject, Post, Req, UseGuards } from '@nestjs/common';
 import {
-  ApiBadRequestResponse, ApiBearerAuth, ApiConflictResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiTags, ApiUnauthorizedResponse,
+  ApiBadRequestResponse, ApiBearerAuth, ApiConflictResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation,
+  ApiServiceUnavailableResponse, ApiTags, ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
 import { AccessTokenGuard, AuthOriginGuard } from '../auth/auth.guards';
 import { AuthRequest } from '../auth/auth.types';
-import { ConfirmSuggestionsDto, SuggestionIdsDto } from './organize.dto';
+import { ConfirmSuggestionsDto, RunOrganizeDto, SuggestionIdsDto } from './organize.dto';
 import { OrganizeReviewService, OrganizeView } from './organize-review.service';
 
 const itemSchema = {
@@ -57,6 +58,17 @@ export class OrganizeController {
   @ApiOkResponse({ schema: viewSchema })
   view(@Req() request: AuthRequest): Promise<OrganizeView> {
     return this.review.view(request.auth!.user.id);
+  }
+
+  @Post('run')
+  @HttpCode(200)
+  @ApiOperation({ summary: 'Yêu cầu DocFlow phân loại các tài liệu được chọn hoặc mọi tài liệu đang ở Chưa phân loại.' })
+  @ApiOkResponse({ schema: { type: 'object', properties: { queued: { type: 'integer' }, skipped: { type: 'integer' } } } })
+  @ApiBadRequestResponse({ description: 'Danh sách tài liệu không hợp lệ.' })
+  @ApiNotFoundResponse({ description: 'Tài liệu không phải của bạn.' })
+  @ApiServiceUnavailableResponse({ description: 'Chưa cấu hình model embedding.' })
+  run(@Req() request: AuthRequest, @Body() body: RunOrganizeDto): Promise<{ queued: number; skipped: number }> {
+    return this.review.run(request.auth!.user.id, body.documentIds);
   }
 
   @Post('confirm')

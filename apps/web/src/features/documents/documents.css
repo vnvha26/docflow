@@ -228,9 +228,10 @@ button.folder-toggle:hover { background: var(--sage); color: var(--forest); }
 .organize-file svg { flex-shrink: 0; color: var(--muted); }
 .organize-target { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--muted); }
 .organize-target select { flex: 1; min-width: 0; height: 32px; border: 1px solid var(--line); border-radius: 8px; background: #ffffff; color: var(--forest); font: inherit; font-size: 12px; padding: 0 8px; }
+.organize-new-fields { display: grid; gap: 6px; padding: 6px 8px; border-radius: 9px; background: var(--paper); border: 1px solid var(--sage); }
 .organize-name { display: grid; gap: 4px; font-size: 11px; color: #2c5a30; }
-.organize-name input { height: 30px; border: 1px solid var(--line); border-radius: 8px; background: #ffffff; color: var(--forest); font: inherit; font-size: 12px; padding: 0 8px; }
-.organize-target select:focus-visible, .organize-name input:focus-visible { outline: 2px solid var(--leaf); outline-offset: 1px; }
+.organize-name input, .organize-name select { height: 30px; border: 1px solid var(--line); border-radius: 8px; background: #ffffff; color: var(--forest); font: inherit; font-size: 12px; padding: 0 8px; min-width: 0; }
+.organize-target select:focus-visible, .organize-name input:focus-visible, .organize-name select:focus-visible { outline: 2px solid var(--leaf); outline-offset: 1px; }
 .organize-list small { font-size: 11px; line-height: 1.5; color: var(--muted); overflow-wrap: anywhere; }
 .organize-ok.button-primary { width: 100%; min-height: 38px; margin: 0; font-size: 13px; background: var(--leaf); border-color: var(--leaf); color: #ffffff; }
 .organize-ok.button-primary:hover:not(:disabled) { background: var(--leaf-dark); border-color: var(--leaf-dark); }

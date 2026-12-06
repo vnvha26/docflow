@@ -1,9 +1,11 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '../../components/Brand';
 import { ApiError, StaleSessionError } from '../../lib/api';
-import { folderNameProblem, pathLabel } from '../../lib/folders';
+import { canCreateIn, folderNameProblem, pathLabel } from '../../lib/folders';
 import type { Folder } from '../../lib/folders';
-import { confirmLabel, confirmPayload, newFolderName, organizeApi, reviewRows, suggestionLabel, undoNotice } from '../../lib/organize';
+import {
+  confirmLabel, confirmPayload, newFolderName, newFolderParent, organizeApi, reviewRows, suggestionLabel, undoNotice,
+} from '../../lib/organize';
 import type { OrganizeView, RowChoice } from '../../lib/organize';
 
 interface Props {
@@ -35,14 +37,17 @@ export function OrganizeBox({ userId, view, folders, onInspect, onChanged }: Pro
   const rows = reviewRows(view);
   const [choices, setChoices] = useState<Record<string, RowChoice>>({});
   const [names, setNames] = useState<Record<string, string>>({});
+  const [parents, setParents] = useState<Record<string, string | null>>({});
   const [busy, setBusy] = useState(false);
   const [undoing, setUndoing] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [expanded, setExpanded] = useState(true);
-  const pendingList = useFiveRows([rows.length, choices, names, expanded]);
+  const folderPaths = useMemo(() => new Map(folders.map((folder) => [folder.id, pathLabel(folders, folder.id)])), [folders]);
+  const nestable = useMemo(() => folders.filter((folder) => canCreateIn(folders, folder.id)), [folders]);
+  const pendingList = useFiveRows([rows.length, choices, names, parents, expanded]);
   const recentList = useFiveRows([view.recent.length, expanded]);
   const choiceOf = (id: string): RowChoice => choices[id] ?? 'suggested';
-  const payload = confirmPayload(rows, choices, names);
+  const payload = confirmPayload(rows, choices, names, parents);
   const allSkipped = rows.length > 0 && rows.every((row) => choiceOf(row.suggestionId) === 'skip');
   const nameProblem = rows
     .filter((row) => row.group.kind === 'NEW' && choiceOf(row.suggestionId) === 'suggested')
@@ -64,7 +69,7 @@ export function OrganizeBox({ userId, view, folders, onInspect, onChanged }: Pro
     setBusy(true); setError('');
     try {
       const result = await organizeApi.confirm(userId, payload);
-      setChoices({}); setNames({});
+      setChoices({}); setNames({}); setParents({});
       onChanged(result.skipped
         ? `Đã xếp ${result.moved} tệp; ${result.skipped} tệp để ở “Chưa phân loại”.`
         : `Đã xếp ${result.moved} tệp vào thư mục.`);
@@ -120,19 +125,29 @@ export function OrganizeBox({ userId, view, folders, onInspect, onChanged }: Pro
                 <span className="sr-only">Chuyển {row.title} tới</span>
                 <span aria-hidden="true">→</span>
                 <select value={choice} disabled={busy} onChange={(event) => setChoices((previous) => ({ ...previous, [row.suggestionId]: event.target.value as RowChoice }))}>
-                  <option value="suggested">{suggestionLabel(row, names)}</option>
+                  <option value="suggested">{suggestionLabel(row, names, parents, folderPaths)}</option>
                   <optgroup label="Chọn thư mục khác">
                     {folders.filter((folder) => folder.id !== row.group.folderId)
-                      .map((folder) => <option key={folder.id} value={`folder:${folder.id}`}>{pathLabel(folders, folder.id)}</option>)}
+                      .map((folder) => <option key={folder.id} value={`folder:${folder.id}`}>{folderPaths.get(folder.id)}</option>)}
                   </optgroup>
                   <option value="skip">Để ở “Chưa phân loại”</option>
                 </select>
               </label>
-              {fresh && row.group.groupKey && <label className="organize-name">
-                <span>Tên thư mục mới</span>
-                <input value={newFolderName(row.group, names)} maxLength={100} disabled={busy}
-                  onChange={(event) => setNames((previous) => ({ ...previous, [row.group.groupKey!]: event.target.value }))} />
-              </label>}
+              {fresh && row.group.groupKey && <div className="organize-new-fields">
+                <label className="organize-name">
+                  <span>Tên thư mục mới</span>
+                  <input value={newFolderName(row.group, names)} maxLength={100} disabled={busy}
+                    onChange={(event) => setNames((previous) => ({ ...previous, [row.group.groupKey!]: event.target.value }))} />
+                </label>
+                {nestable.length > 0 && <label className="organize-name">
+                  <span>Đặt trong</span>
+                  <select value={newFolderParent(row.group, parents) ?? ''} disabled={busy}
+                    onChange={(event) => setParents((previous) => ({ ...previous, [row.group.groupKey!]: event.target.value || null }))}>
+                    <option value="">Cấp ngoài cùng</option>
+                    {nestable.map((folder) => <option key={folder.id} value={folder.id}>{folderPaths.get(folder.id)}</option>)}
+                  </select>
+                </label>}
+              </div>}
               {choice === 'suggested' && row.reason && <small>{row.reason}</small>}
             </li>;
           })}

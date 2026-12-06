@@ -1927,6 +1927,22 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
     assert.equal((await db.folderSuggestion.findUniqueOrThrow({ where: { id: again.suggestionId } })).status, 'UNDONE');
     assert.equal((await view()).recent.some((item) => item.documentId === bt2.id), false, 'an undone move is no longer listed');
     assert.ok(await db.documentEmbedding.count({ where: { documentId: bt2.id } }), 'documents carry a vector');
+
+    assert.equal((await request('/api/organize/run', { method: 'POST', token: stranger.token, body: { documentIds: [plain.id] } })).status, 404);
+    assert.deepEqual(
+      (await request('/api/organize/run', { method: 'POST', token: owner.token, body: { documentIds: [bt1.id] } })).body,
+      { queued: 0, skipped: 1 },
+      'already filed documents are skipped',
+    );
+    const triggered = await request('/api/organize/run', { method: 'POST', token: owner.token, body: { documentIds: [plain.id] } });
+    assert.deepEqual([triggered.status, triggered.body], [200, { queued: 1, skipped: 0 }]);
+    await eventually(async () => (await doc(plain.id)).folderId === folder.id, 'on-demand organize moves an existing unfiled document', 30_000);
+
+    const trashedPending = (await upload(owner, { name: 'giai-tich-chua-chac-xoa.txt', data: text() }, auto)).body.document.id;
+    await eventually(async () => (await view()).review.some((group) => group.items.some((item) => item.documentId === trashedPending)),
+      'pending suggestion created before trashing', 30_000);
+    assert.equal((await request(`/api/documents/${trashedPending}`, { method: 'DELETE', token: owner.token })).status, 204);
+    assert.equal(await db.folderSuggestion.count({ where: { documentId: trashedPending, status: 'PENDING' } }), 0, 'trashing closes pending suggestions');
   });
 
   test('listing is per user, newest first, with cursor pagination', async () => {

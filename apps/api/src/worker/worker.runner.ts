@@ -41,6 +41,8 @@ export class WorkerRunner {
     this.onDead = {
       PARSE: (job, code) => this.parser.markFailed(job, code),
       SUMMARIZE: (job, code) => this.summaries.markFailed(job, code),
+      EMBED: (job) => this.embeddings.markFailed(job),
+      ORGANIZE: (job) => this.organizer.markFailed(job),
     };
   }
 

@@ -1,15 +1,21 @@
-import { ConflictException, HttpStatus, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, HttpStatus, Inject, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { randomUUID } from 'node:crypto';
 import { fieldError } from '../common/field-error';
+import { AiConfig, API_CONFIG } from '../config';
 import { lockUserFiles } from '../database/locks';
 import { PrismaService } from '../database/prisma.service';
 import { FoldersService } from '../folders/folders.service';
 import { cleanFolderName, freeDocumentTitle } from '../folders/names';
-import { ConfirmAction } from './organize.dto';
+import { JobQueue } from '../jobs/job-queue.service';
+import { queueEmbed, queueOrganize } from './embed.service';
+import { ConfirmAction, MAX_SUGGESTIONS } from './organize.dto';
 
 const RECENT_DAYS = 7;
 const NOT_FOUND = 'Không tìm thấy gợi ý sắp xếp.';
+const DOC_NOT_FOUND = 'Không tìm thấy tài liệu.';
 const CHANGED = 'Gợi ý này vừa được xử lý hoặc tệp đã được chuyển ở nơi khác. Hãy tải lại danh sách gợi ý.';
+const DISABLED = 'Tính năng tự phân loại hiện đang tắt.';
 
 export interface ReviewItem { suggestionId: string; documentId: string; title: string; reason: string | null; score: number }
 export interface ReviewGroup {
@@ -32,6 +38,8 @@ export class OrganizeReviewService {
   constructor(
     @Inject(PrismaService) private readonly prisma: PrismaService,
     @Inject(FoldersService) private readonly folders: FoldersService,
+    @Inject(JobQueue) private readonly jobs: JobQueue,
+    @Inject(API_CONFIG) private readonly config: { ai: AiConfig },
   ) {}
 
   async view(userId: string): Promise<OrganizeView> {
@@ -69,6 +77,71 @@ export class OrganizeReviewService {
         reason: row.reason, appliedAt: row.appliedAt!,
       }));
     return { waiting, review: [...groups.values()], recent };
+  }
+
+  async run(userId: string, documentIds?: string[]): Promise<{ queued: number; skipped: number }> {
+    const model = this.config.ai.embedModel;
+    if (!model) throw new ServiceUnavailableException(DISABLED);
+    return this.prisma.$transaction(async (transaction) => {
+      await lockUserFiles(transaction, userId);
+      const select = {
+        id: true,
+        folderId: true,
+        versions: { orderBy: { number: 'desc' as const }, take: 1, select: { id: true, parseState: true } },
+      };
+      let eligible: { id: string; versionId: string; parseState: string }[];
+      let skipped = 0;
+      if (documentIds?.length) {
+        const unique = [...new Set(documentIds)];
+        const rows = await transaction.document.findMany({ where: { id: { in: unique }, userId, deletedAt: null }, select });
+        if (rows.length !== unique.length) throw new NotFoundException(DOC_NOT_FOUND);
+        eligible = rows.flatMap((row) => row.folderId === null && row.versions[0]
+          ? [{ id: row.id, versionId: row.versions[0].id, parseState: row.versions[0].parseState }]
+          : []);
+        skipped = unique.length - eligible.length;
+      } else {
+        const rows = await transaction.document.findMany({
+          where: {
+            userId, deletedAt: null, folderId: null, versions: { some: {} },
+            folderSuggestions: { none: { status: 'PENDING' } },
+          },
+          orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+          take: MAX_SUGGESTIONS,
+          select,
+        });
+        eligible = rows.flatMap((row) => row.versions[0]
+          ? [{ id: row.id, versionId: row.versions[0].id, parseState: row.versions[0].parseState }]
+          : []);
+      }
+      if (!eligible.length) return { queued: 0, skipped };
+      const now = new Date();
+      const ids = eligible.map((item) => item.id);
+      await transaction.document.updateMany({
+        where: { id: { in: ids }, userId },
+        data: { organizeRequestedAt: now },
+      });
+      await transaction.folderSuggestion.updateMany({
+        where: {
+          userId, documentId: { in: ids },
+          status: documentIds?.length ? { in: ['PENDING', 'REJECTED'] } : 'PENDING',
+        },
+        data: { status: 'STALE', decidedAt: now },
+      });
+      const embedded = new Set((await transaction.documentEmbedding.findMany({
+        where: { userId, versionId: { in: eligible.map((item) => item.versionId) }, model },
+        select: { versionId: true },
+      })).map((row) => row.versionId));
+      let ready = 0;
+      for (const item of eligible) {
+        if (embedded.has(item.versionId)) {
+          ready++;
+        } else if (item.parseState !== 'PENDING' && item.parseState !== 'PROCESSING') {
+          await queueEmbed(transaction, this.jobs, { userId, documentId: item.id, versionId: item.versionId }, `embed:${item.versionId}:run:${randomUUID()}`);
+        }
+      }
+      if (ready > 0) await queueOrganize(transaction, this.jobs, userId);
+      return { queued: eligible.length, skipped };
+    });
   }
 
   async confirm(userId: string, input: ConfirmInput): Promise<{ moved: number; skipped: number }> {
