@@ -17,6 +17,7 @@ export interface RecentMove {
 }
 export interface OrganizeView { waiting: number; review: ReviewGroup[]; recent: RecentMove[] }
 export interface UndoResult { undone: number; skipped: number }
+export interface RunOrganizeResult { queued: number; skipped: number }
 
 export interface ReviewRow extends ReviewItem { group: ReviewGroup }
 export type RowChoice = 'suggested' | 'skip' | `folder:${string}`;
@@ -47,13 +48,23 @@ export function newFolderName(group: ReviewGroup, names: Record<string, string>)
   return (group.groupKey !== null ? names[group.groupKey] : undefined) ?? group.name ?? '';
 }
 
-export function suggestionLabel(row: ReviewRow, names: Record<string, string>): string {
-  if (row.group.kind === 'EXISTING') return row.group.folderPath ?? '';
-  const name = newFolderName(row.group, names).trim();
-  return `${row.group.parentPath ? `${row.group.parentPath} / ` : ''}${name} (thư mục mới)`;
+export function newFolderParent(group: ReviewGroup, parents: Record<string, string | null>): string | null {
+  return group.groupKey !== null && group.groupKey in parents ? parents[group.groupKey] : group.parentId;
 }
 
-export function confirmPayload(rows: ReviewRow[], choices: Record<string, RowChoice>, names: Record<string, string>): ConfirmPayload {
+export function suggestionLabel(
+  row: ReviewRow, names: Record<string, string>, parents: Record<string, string | null> = {}, folderPaths?: ReadonlyMap<string, string>,
+): string {
+  if (row.group.kind === 'EXISTING') return row.group.folderPath ?? '';
+  const name = newFolderName(row.group, names).trim();
+  const parentId = newFolderParent(row.group, parents);
+  const parentPath = parentId === row.group.parentId ? row.group.parentPath : (parentId ? folderPaths?.get(parentId) ?? null : null);
+  return `${parentPath ? `${parentPath} / ` : ''}${name} (thư mục mới)`;
+}
+
+export function confirmPayload(
+  rows: ReviewRow[], choices: Record<string, RowChoice>, names: Record<string, string>, parents: Record<string, string | null> = {},
+): ConfirmPayload {
   const items = rows.map((row): ConfirmItem => {
     const choice = choices[row.suggestionId] ?? 'suggested';
     if (choice === 'skip') return { suggestionId: row.suggestionId, action: 'skip' };
@@ -65,8 +76,12 @@ export function confirmPayload(rows: ReviewRow[], choices: Record<string, RowCho
     if (row.group.kind === 'NEW' && row.group.groupKey && items[index].action === 'suggested') used.set(row.group.groupKey, row.group);
   });
   const newFolders = [...used].flatMap(([groupKey, group]) => {
-    const name = names[groupKey]?.trim();
-    return name && name !== group.name ? [{ groupKey, name, parentId: group.parentId }] : [];
+    const typedName = names[groupKey]?.trim();
+    const name = typedName || group.name?.trim() || '';
+    const parentId = newFolderParent(group, parents);
+    const nameChanged = Boolean(typedName && typedName !== group.name);
+    const parentChanged = groupKey in parents && parentId !== group.parentId;
+    return name && (nameChanged || parentChanged) ? [{ groupKey, name, parentId }] : [];
   });
   return { items, newFolders };
 }
@@ -80,6 +95,13 @@ export function confirmLabel(rows: readonly ReviewRow[], choices: Record<string,
   return `Xếp ${moving} tệp · giữ lại ${skipped}`;
 }
 
+export function runNotice(result: RunOrganizeResult): string {
+  if (!result.queued) {
+    return result.skipped ? 'Các tài liệu đã chọn đều đã nằm trong thư mục.' : 'Không có tài liệu nào chưa phân loại cần xếp.';
+  }
+  return `Đang đọc và phân loại ${result.queued} tài liệu…`;
+}
+
 export function undoNotice(result: UndoResult): string {
   if (!result.undone) return 'Tệp đã được bạn chuyển chỗ khác nên giữ nguyên.';
   const done = `Đã đưa ${result.undone} tệp về ${UNFILED}.`;
@@ -89,6 +111,9 @@ export function undoNotice(result: UndoResult): string {
 export const organizeApi = {
   view(userId: string) {
     return authClient.request<OrganizeView>('/organize', {}, { asUser: userId });
+  },
+  run(userId: string, documentIds?: string[]) {
+    return authClient.request<RunOrganizeResult>('/organize/run', json(documentIds ? { documentIds } : {}), { asUser: userId });
   },
   confirm(userId: string, payload: ConfirmPayload) {
     return authClient.request<{ moved: number; skipped: number }>('/organize/confirm', json(payload), { asUser: userId });

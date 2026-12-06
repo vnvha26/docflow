@@ -15,6 +15,7 @@ import { lockUserFiles } from '../database/locks';
 import { PrismaService } from '../database/prisma.service';
 import { freeDocumentTitle } from '../folders/names';
 import { JobQueue } from '../jobs/job-queue.service';
+import { queueEmbed } from '../organize/embed.service';
 import { renderDocxHtml } from '../parsing/text-extract';
 import { ParserFailedError, UnsupportedDocumentError } from '../parsing/text';
 import { ObjectStorage, storageKey } from '../storage/object-storage';
@@ -117,7 +118,7 @@ function decodeCursor(cursor: string, field: SortField): { value: Date | string;
   if (extra !== undefined || raw === undefined || !UUID.test(id ?? '')) throw fieldError('cursor', INVALID_CURSOR);
   if (field === 'title') {
     const title = Buffer.from(raw, 'base64url').toString('utf8');
-    if (!/^[A-Za-z0-9_-]+$/.test(raw) || !title || title.includes('\ufffd') || title.length > 255) throw fieldError('cursor', INVALID_CURSOR);
+    if (!/^[A-Za-z0-9_-]+$/.test(raw) || !title || title.includes('\ufffd') || [...title].length > 255) throw fieldError('cursor', INVALID_CURSOR);
     return { value: title, id };
   }
   const time = new Date(raw);
@@ -403,7 +404,8 @@ export class DocumentsService {
     const renamed = await this.prisma.$transaction(async (transaction) => {
       await lockUserFiles(transaction, userId);
       const current = await transaction.document.findFirst({
-        where: { id: documentId, userId, deletedAt: null, versions: { some: {} } }, select: { id: true, title: true, folderId: true },
+        where: { id: documentId, userId, deletedAt: null, versions: { some: {} } },
+        select: { id: true, title: true, folderId: true, versions: { orderBy: { number: 'desc' }, take: 1, select: { id: true } } },
       });
       if (!current) throw new NotFoundException('Không tìm thấy tài liệu.');
       const folderId = change.folderId === undefined ? current.folderId : change.folderId;
@@ -418,6 +420,10 @@ export class DocumentsService {
           await transaction.folderSuggestion.updateMany({
             where: { userId, documentId: current.id, status: 'PENDING' }, data: { status: 'STALE', decidedAt: new Date() },
           });
+        }
+        const versionId = current.versions[0]?.id;
+        if (free.name !== current.title && versionId && this.config.ai.embedModel) {
+          await queueEmbed(transaction, this.jobs, { userId, documentId: current.id, versionId }, `embed:${versionId}:rename:${randomUUID()}`);
         }
       }
       return free.renamed;

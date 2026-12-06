@@ -24,6 +24,7 @@ export interface EnqueueInput {
   idempotencyKey: string;
   priority?: number;
   maxAttempts?: number;
+  availableAt?: Date;
 }
 
 const LEASE_SECONDS = 120;
@@ -46,6 +47,7 @@ export class JobQueue {
         userId: input.userId, kind: input.kind, documentId: input.documentId ?? null, versionId: input.versionId ?? null,
         payload: input.payload ?? {}, idempotencyKey: input.idempotencyKey,
         priority: input.priority ?? 0, maxAttempts: input.maxAttempts ?? 5,
+        ...(input.availableAt ? { availableAt: input.availableAt } : {}),
       }],
       skipDuplicates: true,
     });

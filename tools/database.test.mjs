@@ -548,6 +548,8 @@ test('organize: one embedding per version with a real hash, kept with its owner,
   await rejects(insert, [a.user, a.doc, a.version, hex('b'), '[0,1,0]'], 'DocumentEmbedding_versionId_key');
   const { similarity } = await one(`SELECT 1 - ("embedding" <=> '[1,0,0]') AS similarity FROM "DocumentEmbedding"`);
   assert.equal(Number(similarity), 1);
+  const { centre } = await one(`SELECT AVG("embedding")::text AS centre FROM "DocumentEmbedding"`);
+  assert.equal(centre, '[1,0,0]');
   const folder = await id(`INSERT INTO "Folder" ("userId","name") VALUES ($1,'Giải tích 2')`, [a.user]);
   const folderInsert = `INSERT INTO "FolderEmbedding" ("folderId","userId","model","inputHash","embedding") VALUES ($1,$2,'m',$3,'[1,0,0]')`;
   await rejects(folderInsert, [folder, b.user, hex('b')], 'FolderEmbedding_folderId_userId_fkey');

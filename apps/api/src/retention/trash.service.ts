@@ -99,7 +99,12 @@ export class TrashService {
     if (!documentIds.length) return;
     const now = new Date();
     await transaction.document.updateMany({
-      where: { id: { in: documentIds }, userId }, data: { deletedAt: now, trashedById: trashItemId, revision: { increment: 1 } },
+      where: { id: { in: documentIds }, userId },
+      data: { deletedAt: now, trashedById: trashItemId, organizeRequestedAt: null, revision: { increment: 1 } },
+    });
+    await transaction.folderSuggestion.updateMany({
+      where: { userId, documentId: { in: documentIds }, status: 'PENDING' },
+      data: { status: 'STALE', decidedAt: now },
     });
     const unfinished = await transaction.fileCopy.updateMany({
       where: { userId, documentId: { in: documentIds }, state: 'UPLOADING' },
@@ -174,8 +179,17 @@ export class TrashService {
         select: { id: true },
       });
       await this.retire(transaction, userId, documents.map((document) => document.id), item.id);
+      const now = new Date();
       await transaction.folder.updateMany({
-        where: { id: { in: ids }, userId }, data: { deletedAt: new Date(), trashedById: item.id, revision: { increment: 1 } },
+        where: { id: { in: ids }, userId }, data: { deletedAt: now, trashedById: item.id, revision: { increment: 1 } },
+      });
+      await transaction.folderSuggestion.updateMany({
+        where: { userId, folderId: { in: ids }, status: 'PENDING' },
+        data: { status: 'STALE', decidedAt: now },
+      });
+      await transaction.folderSuggestion.updateMany({
+        where: { userId, newParentId: { in: ids }, status: 'PENDING' },
+        data: { newParentId: null },
       });
       return counts;
     });

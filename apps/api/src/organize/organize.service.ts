@@ -4,20 +4,37 @@ import { AiGateway } from '../ai/ai-gateway';
 import { API_CONFIG, OrganizeConfig } from '../config';
 import { lockUserFiles } from '../database/locks';
 import { PrismaService } from '../database/prisma.service';
-import { freeDocumentTitle } from '../folders/names';
+import { freeDocumentTitle, MAX_FOLDER_DEPTH } from '../folders/names';
+import { depthOf } from '../folders/tree';
 import { ClaimedJob, JobQueue } from '../jobs/job-queue.service';
-import { centroid, cosine } from './organize-math';
-import { Asker, PendingGroup, Plan, planOrganize, PlanDoc, PlanFolder } from './organize-plan';
+import { EXCERPT_CHUNKS, queueOrganize } from './embed.service';
+import { blendVectors, centroid, cosine } from './organize-math';
+import { Asker, FolderMember, PendingGroup, Plan, planOrganize, PlanDoc, PlanFolder } from './organize-plan';
 import {
   embeddingInput, folderInput, inputHash, NAME_INSTRUCTIONS, nameInput, nameSchema, parseVector, PICK_INSTRUCTIONS, pickInput, pickSchema, vectorLiteral,
 } from './organize-text';
 
 const ORGANIZE_LEASE_SECONDS = 300;
 const SAMPLE_TITLES = 3;
+const MAX_FOLDER_MEMBERS = 24;
 const PARENT_CHOICES = 15;
+const NAME_WEIGHT = 0.35;
+const CHILD_WEIGHT = 0.4;
+const IDLE_WAIT_MS = 10_000;
 
-interface WaitingRow { id: string; title: string; requestedAt: Date; text: string | null; keyPoints: Prisma.JsonValue; details: Prisma.JsonValue; vector: string }
-interface FiledRow { folderId: string; title: string; vector: string }
+interface WaitingRow {
+  id: string;
+  title: string;
+  versionId: string;
+  mimeType: string;
+  requestedAt: Date;
+  text: string | null;
+  keyPoints: Prisma.JsonValue;
+  details: Prisma.JsonValue;
+  vector: string;
+}
+interface AvgRow { folderId: string; vector: string }
+interface MemberRow { folderId: string; title: string; vector: string }
 interface PendingRow { groupKey: string; name: string; parentId: string | null; vector: string }
 
 @Injectable()
@@ -39,22 +56,73 @@ export class OrganizeService {
     const folders = docs.length ? await this.folders(userId, model, job) : [];
     const rejected = await this.rejected(userId, docs.map((doc) => doc.id));
     const pending = docs.length ? await this.pendingGroups(userId, model) : [];
-    const fresh = new Set(docs.filter((doc) => Date.now() - doc.requestedAt.getTime() < this.config.organize.waitSeconds * 1000).map((doc) => doc.id));
+    const waitMs = await this.waitWindowMs(userId, docs.map((doc) => doc.id));
+    const now = Date.now();
+    const fresh = new Map<string, number>();
+    for (const doc of docs) {
+      const remaining = waitMs - (now - doc.requestedAt.getTime());
+      if (remaining > 0) fresh.set(doc.id, remaining);
+    }
     const plan = await planOrganize(docs, folders, rejected, pending, this.config.organize, this.asker(job), (id) => fresh.has(id));
-    await this.apply(job, plan);
+    const nextCheckMs = plan.waiting.length
+      ? Math.max(1_000, Math.min(12_000, Math.min(...plan.waiting.map((id) => fresh.get(id) ?? 2_000)) + 250))
+      : null;
+    await this.apply(job, plan, nextCheckMs);
+  }
+
+  async markFailed(job: ClaimedJob): Promise<void> {
+    await this.prisma.document.updateMany({
+      where: { userId: job.userId, organizeRequestedAt: { not: null } },
+      data: { organizeRequestedAt: null },
+    });
+  }
+
+  private async waitWindowMs(userId: string, readyIds: string[]): Promise<number> {
+    const maxWaitMs = this.config.organize.waitSeconds * 1000;
+    const [activeJobs, unembedded] = await Promise.all([
+      this.prisma.aIJob.count({
+        where: { userId, kind: { in: ['PARSE', 'SUMMARIZE', 'EMBED'] }, status: { in: ['QUEUED', 'RUNNING', 'FAILED'] } },
+      }),
+      this.prisma.document.count({
+        where: { userId, deletedAt: null, folderId: null, organizeRequestedAt: { not: null }, ...(readyIds.length ? { id: { notIn: readyIds } } : {}) },
+      }),
+    ]);
+    return activeJobs > 0 || unembedded > 0 ? maxWaitMs : Math.min(maxWaitMs, IDLE_WAIT_MS);
   }
 
   private async waiting(userId: string, model: string): Promise<(PlanDoc & { requestedAt: Date })[]> {
     const rows = await this.prisma.$queryRaw<WaitingRow[]>`
-      SELECT DISTINCT ON (d."id") d."id", d."title", d."organizeRequestedAt" AS "requestedAt", s."text", s."keyPoints", s."details", e."embedding"::text AS "vector"
+      SELECT DISTINCT ON (d."id") d."id", d."title", v."id" AS "versionId", v."mimeType",
+        d."organizeRequestedAt" AS "requestedAt", s."text", s."keyPoints", s."details", e."embedding"::text AS "vector"
       FROM "Document" d
-      JOIN "DocumentEmbedding" e ON e."documentId" = d."id" AND e."model" = ${model}
-      LEFT JOIN "Summary" s ON s."versionId" = e."versionId" AND s."status" = 'READY'
+      JOIN "DocumentVersion" v ON v."documentId" = d."id"
+      JOIN "DocumentEmbedding" e ON e."versionId" = v."id" AND e."model" = ${model}
+      LEFT JOIN "Summary" s ON s."versionId" = v."id" AND s."status" = 'READY'
       WHERE d."userId" = ${userId}::uuid AND d."organizeRequestedAt" IS NOT NULL AND d."deletedAt" IS NULL AND d."folderId" IS NULL
-      ORDER BY d."id", e."updatedAt" DESC`;
+      ORDER BY d."id", v."number" DESC`;
+    const missingSummary = rows.filter((row) => !row.text).map((row) => row.versionId);
+    const excerpts = new Map<string, string>();
+    if (missingSummary.length) {
+      const chunks = await this.prisma.documentChunk.findMany({
+        where: { userId, versionId: { in: missingSummary }, ordinal: { lt: EXCERPT_CHUNKS } },
+        orderBy: [{ versionId: 'asc' }, { ordinal: 'asc' }],
+        select: { versionId: true, content: true },
+      });
+      for (const chunk of chunks) {
+        excerpts.set(chunk.versionId, `${excerpts.get(chunk.versionId) ? `${excerpts.get(chunk.versionId)}\n` : ''}${chunk.content}`);
+      }
+    }
     return rows.map((row) => ({
-      id: row.id, title: row.title, vector: parseVector(row.vector), requestedAt: row.requestedAt,
-      text: embeddingInput({ title: row.title, summary: row.text ? { text: row.text, keyPoints: row.keyPoints, details: row.details } : null, excerpt: null }),
+      id: row.id,
+      title: row.title,
+      vector: parseVector(row.vector),
+      requestedAt: row.requestedAt,
+      text: embeddingInput({
+        title: row.title,
+        mimeType: row.mimeType,
+        summary: row.text ? { text: row.text, keyPoints: row.keyPoints, details: row.details } : null,
+        excerpt: row.text ? null : excerpts.get(row.versionId) ?? null,
+      }),
     }));
   }
 
@@ -69,17 +137,54 @@ export class OrganizeService {
       for (let current = byId.get(id); current && names.length < 10; current = current.parentId ? byId.get(current.parentId) : undefined) names.unshift(current.name);
       return names.join(' / ');
     };
-    const filed = await this.prisma.$queryRaw<FiledRow[]>`
-      SELECT DISTINCT ON (d."id") d."folderId", d."title", e."embedding"::text AS "vector"
-      FROM "Document" d
-      JOIN "DocumentEmbedding" e ON e."documentId" = d."id" AND e."model" = ${model}
-      WHERE d."userId" = ${userId}::uuid AND d."deletedAt" IS NULL AND d."folderId" IS NOT NULL
-      ORDER BY d."id", e."updatedAt" DESC`;
-    const names = await this.folderVectors(userId, model, rows.map((row) => ({ id: row.id, text: folderInput({ path: path(row.id), purpose: row.purpose }) })), job);
+    const [averages, recentMembers, names] = await Promise.all([
+      this.prisma.$queryRaw<AvgRow[]>`
+        SELECT d."folderId", AVG(e."embedding")::text AS "vector"
+        FROM "Document" d
+        JOIN "DocumentEmbedding" e ON e."documentId" = d."id" AND e."model" = ${model}
+        WHERE d."userId" = ${userId}::uuid AND d."deletedAt" IS NULL AND d."folderId" IS NOT NULL
+          AND e."versionId" = (SELECT w."id" FROM "DocumentVersion" w WHERE w."documentId" = d."id" ORDER BY w."number" DESC LIMIT 1)
+        GROUP BY d."folderId"`,
+      this.prisma.$queryRaw<MemberRow[]>`
+        SELECT "folderId", "title", "vector" FROM (
+          SELECT d."folderId", d."title", e."embedding"::text AS "vector",
+            ROW_NUMBER() OVER (PARTITION BY d."folderId" ORDER BY d."updatedAt" DESC, d."id" DESC) AS "rn"
+          FROM "Document" d
+          JOIN "DocumentEmbedding" e ON e."documentId" = d."id" AND e."model" = ${model}
+          WHERE d."userId" = ${userId}::uuid AND d."deletedAt" IS NULL AND d."folderId" IS NOT NULL
+            AND e."versionId" = (SELECT w."id" FROM "DocumentVersion" w WHERE w."documentId" = d."id" ORDER BY w."number" DESC LIMIT 1)
+        ) ranked WHERE "rn" <= ${MAX_FOLDER_MEMBERS}`,
+      this.folderVectors(userId, model, rows.map((row) => ({ id: row.id, text: folderInput({ path: path(row.id), purpose: row.purpose }) })), job),
+    ]);
+    const avgByFolder = new Map(averages.map((row) => [row.folderId, parseVector(row.vector)]));
+    const membersByFolder = new Map<string, FolderMember[]>();
+    for (const member of recentMembers) {
+      const list = membersByFolder.get(member.folderId) ?? [];
+      list.push({ title: member.title, vector: parseVector(member.vector) });
+      membersByFolder.set(member.folderId, list);
+    }
     return rows.map((row) => {
-      const inside = filed.filter((item) => item.folderId === row.id);
-      const vectors = [...(names.get(row.id) ? [names.get(row.id)!] : []), ...inside.map((item) => parseVector(item.vector))];
-      return { id: row.id, path: path(row.id), purpose: row.purpose, vector: centroid(vectors), samples: inside.slice(0, SAMPLE_TITLES).map((item) => item.title) };
+      const nameVec = names.get(row.id) ?? null;
+      const docAvg = avgByFolder.get(row.id) ?? null;
+      const childVectors = docAvg ? [] : rows
+        .filter((child) => child.parentId === row.id)
+        .flatMap((child) => {
+          const v = avgByFolder.get(child.id) ?? names.get(child.id);
+          return v ? [v] : [];
+        });
+      const subAvg = childVectors.length ? centroid(childVectors) : null;
+      const combined = docAvg ? blendVectors(nameVec, docAvg, NAME_WEIGHT) : blendVectors(nameVec, subAvg, 1 - CHILD_WEIGHT);
+      const members = membersByFolder.get(row.id) ?? [];
+      return {
+        id: row.id,
+        path: path(row.id),
+        purpose: row.purpose,
+        vector: combined,
+        nameVector: nameVec,
+        members,
+        samples: members.slice(0, SAMPLE_TITLES).map((item) => item.title),
+        canNest: depthOf(rows, row.id) < MAX_FOLDER_DEPTH,
+      };
     });
   }
 
@@ -147,7 +252,7 @@ export class OrganizeService {
       },
       nameGroup: async (docs, folders) => {
         const centre = centroid(docs.map((doc) => doc.vector))!;
-        const parents = folders.filter((folder) => folder.vector)
+        const parents = folders.filter((folder) => folder.vector && folder.canNest !== false)
           .sort((a, b) => cosine(centre, b.vector!) - cosine(centre, a.vector!)).slice(0, PARENT_CHOICES);
         const answer = await ask<{ name: string; parent: string }>('organize-name', NAME_INSTRUCTIONS, nameInput(docs, parents), nameSchema(parents.length));
         const index = /^F(\d+)$/.exec(answer.parent)?.[1];
@@ -156,7 +261,7 @@ export class OrganizeService {
     };
   }
 
-  private async apply(job: ClaimedJob, plan: Plan): Promise<void> {
+  private async apply(job: ClaimedJob, plan: Plan, nextCheckMs: number | null): Promise<void> {
     const userId = job.userId;
     const counts = { auto: 0, review: 0, grouped: 0 };
     await this.prisma.$transaction(async (transaction) => {
@@ -206,8 +311,11 @@ export class OrganizeService {
         where: { userId, organizeRequestedAt: { not: null }, OR: [{ id: { in: plan.done } }, { folderId: { not: null } }] },
         data: { organizeRequestedAt: null },
       });
+      if (nextCheckMs !== null) {
+        await queueOrganize(transaction, this.jobs, userId, new Date(Date.now() + nextCheckMs));
+      }
     });
-    this.logger.log(`Phân loại user ${userId}: ${plan.done.length} tệp, tự chuyển ${counts.auto}, chờ duyệt ${counts.review}, thư mục mới ${counts.grouped}.`);
+    this.logger.log(`Phân loại user ${userId}: ${plan.done.length} tệp, tự chuyển ${counts.auto}, chờ duyệt ${counts.review}, thư mục mới ${counts.grouped}, chờ thêm ${plan.waiting.length}.`);
   }
 
   private async closeOpen(transaction: Prisma.TransactionClient, userId: string, documentId: string): Promise<void> {

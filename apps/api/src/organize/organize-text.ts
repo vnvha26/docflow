@@ -9,7 +9,18 @@ export interface EmbeddingSource {
   title: string;
   summary: { text: string | null; keyPoints: unknown; details: unknown } | null;
   excerpt: string | null;
+  mimeType?: string;
 }
+
+const MIME_LABELS: Record<string, string> = {
+  'application/pdf': 'PDF',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'Tài liệu Word (DOCX)',
+  'text/plain': 'Văn bản (TXT)',
+  'text/markdown': 'Markdown',
+  'image/png': 'Ảnh chụp (PNG)',
+  'image/jpeg': 'Ảnh chụp (JPG)',
+  'image/webp': 'Ảnh chụp (WebP)',
+};
 
 const strings = (value: unknown): string[] =>
   Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string' && item.trim() !== '').map((item) => item.trim()) : [];
@@ -19,6 +30,8 @@ const field = (details: unknown, key: string): unknown =>
 
 export function embeddingInput(source: EmbeddingSource): string {
   const lines = [`Tên: ${source.title.replace(/_+/g, ' ').trim()}`];
+  const kind = source.mimeType ? MIME_LABELS[source.mimeType] : undefined;
+  if (kind) lines.push(`Loại tệp: ${kind}`);
   const summary = source.summary?.text?.trim();
   if (summary) {
     lines.push(`Tóm tắt: ${summary}`);
@@ -49,19 +62,19 @@ export function parseVector(text: string): number[] {
   return text.replace(/^\[|\]$/g, '').split(',').filter(Boolean).map(Number);
 }
 
-export const PICK_PROMPT_VERSION = 'o1';
+export const PICK_PROMPT_VERSION = 'o2';
 export const NAME_LIMIT = 60;
 
 export const PICK_INSTRUCTIONS = [
   'Nhiệm vụ: chọn thư mục phù hợp nhất để xếp tài liệu, trong danh sách thư mục cho sẵn (mã F1, F2, ...).',
-  'Chỉ chọn khi tài liệu thật sự cùng chủ đề với thư mục: cùng môn học, cùng dự án, cùng sự kiện hoặc chuyến đi, cùng loại giấy tờ.',
-  'Không thư mục nào hợp thì choice = "NONE". Chỉ đặt sure = true khi gần như chắc chắn.',
+  'Chỉ chọn khi tài liệu thật sự cùng chủ đề và phù hợp loại tệp với thư mục: cùng môn học, cùng dự án, cùng sự kiện hoặc chuyến đi, cùng loại giấy tờ.',
+  'Không thư mục nào hợp thì choice = "NONE". Chỉ đặt sure = true khi gần như chắc chắn và không nhầm với thư mục tương tự khác.',
   'reason: một câu tiếng Việt ngắn giải thích vì sao, không nhắc tới mã thư mục.',
 ].join(' ');
 
 export const NAME_INSTRUCTIONS = [
   `Nhiệm vụ: đặt tên tiếng Việt ngắn (tối đa ${NAME_LIMIT} ký tự) cho một thư mục mới chứa các tài liệu dưới đây, nêu chủ đề chung của chúng`,
-  '(ví dụ tên môn học, tên chuyến đi, tên dự án). Không dùng dấu gạch chéo, không đặt tên chung chung như "Tài liệu" hay "Khác".',
+  '(ví dụ tên môn học, tên chuyến đi, tên dự án). Không dùng dấu gạch chéo, không đặt tên chung chung như "Tài liệu" hay "Khác", tránh trùng tên thư mục đã có.',
   'parent: mã thư mục cha phù hợp trong danh sách cho sẵn, hoặc "ROOT" nếu nên đặt ở ngoài cùng.',
 ].join(' ');
 
