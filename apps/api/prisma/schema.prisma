@@ -1,10 +1,12 @@
 generator client {
-  provider = "prisma-client-js"
+  provider        = "prisma-client-js"
+  previewFeatures = ["postgresqlExtensions"]
 }
 
 datasource db {
-  provider = "postgresql"
-  url      = env("DATABASE_URL")
+  provider   = "postgresql"
+  url        = env("DATABASE_URL")
+  extensions = [vector]
 }
 
 enum TrashKind {
@@ -106,6 +108,7 @@ enum JobKind {
   SUMMARIZE
   EMBED
   PURGE
+  ORGANIZE
 }
 
 enum JobStatus {
@@ -121,6 +124,20 @@ enum SummaryStatus {
   PENDING
   READY
   FAILED
+}
+
+enum OrganizeMode {
+  AUTO
+  REVIEW
+}
+
+enum SuggestionStatus {
+  PENDING
+  AUTO_APPLIED
+  ACCEPTED
+  REJECTED
+  UNDONE
+  STALE
 }
 
 enum EmailChallengePurpose {
@@ -161,6 +178,9 @@ model User {
   notifications       Notification[]
   aiJobs              AIJob[]
   summaries           Summary[]
+  documentEmbeddings  DocumentEmbedding[]
+  folderEmbeddings    FolderEmbedding[]
+  folderSuggestions   FolderSuggestion[]
 }
 
 model Session {
@@ -220,19 +240,20 @@ model DocumentType {
 }
 
 model Document {
-  id                String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  userId            String         @db.Uuid
-  title             String         @db.VarChar(255)
-  source            DocumentSource
-  typeCode          String?        @db.VarChar(64)
-  folderId          String?        @db.Uuid
-  deletedAt         DateTime?      @db.Timestamptz(3)
-  purgedAt          DateTime?      @db.Timestamptz(3)
-  originalTrashedAt DateTime?      @db.Timestamptz(3)
-  trashedById       String?        @db.Uuid
-  revision          BigInt         @default(1)
-  createdAt         DateTime       @default(now()) @db.Timestamptz(3)
-  updatedAt         DateTime       @default(now()) @updatedAt @db.Timestamptz(3)
+  id                  String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId              String         @db.Uuid
+  title               String         @db.VarChar(255)
+  source              DocumentSource
+  typeCode            String?        @db.VarChar(64)
+  folderId            String?        @db.Uuid
+  deletedAt           DateTime?      @db.Timestamptz(3)
+  purgedAt            DateTime?      @db.Timestamptz(3)
+  originalTrashedAt   DateTime?      @db.Timestamptz(3)
+  trashedById         String?        @db.Uuid
+  organizeRequestedAt DateTime?      @db.Timestamptz(3)
+  revision            BigInt         @default(1)
+  createdAt           DateTime       @default(now()) @db.Timestamptz(3)
+  updatedAt           DateTime       @default(now()) @updatedAt @db.Timestamptz(3)
 
   user              User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
   type              DocumentType?        @relation(fields: [typeCode], references: [code], onDelete: NoAction)
@@ -246,6 +267,8 @@ model Document {
   aiJobs            AIJob[]
   trashItems        TrashItem[]
   summaries         Summary[]
+  embeddings        DocumentEmbedding[]
+  folderSuggestions FolderSuggestion[]
 
   @@unique([id, userId])
   @@index([userId, createdAt(sort: Desc)])
@@ -266,11 +289,14 @@ model Folder {
   createdAt   DateTime  @default(now()) @db.Timestamptz(3)
   updatedAt   DateTime  @default(now()) @updatedAt @db.Timestamptz(3)
 
-  user       User        @relation(fields: [userId], references: [id], onDelete: Cascade)
-  parent     Folder?     @relation("FolderTree", fields: [parentId, userId], references: [id, userId], onDelete: NoAction)
-  children   Folder[]    @relation("FolderTree")
+  user       User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  parent     Folder?            @relation("FolderTree", fields: [parentId, userId], references: [id, userId], onDelete: NoAction)
+  children   Folder[]           @relation("FolderTree")
   documents  Document[]
   trashItems TrashItem[]
+  embeddings FolderEmbedding[]
+  suggested  FolderSuggestion[] @relation("SuggestionFolder")
+  parentOf   FolderSuggestion[] @relation("SuggestionParent")
 
   @@unique([id, userId])
   @@index([userId, parentId])
@@ -322,6 +348,7 @@ model DocumentVersion {
   extractedMetadata ExtractedMetadata[]
   obligations       Obligation[]
   aiJobs            AIJob[]
+  embeddings        DocumentEmbedding[]
   summaries         Summary[]
 
   @@unique([documentId, number])
@@ -402,6 +429,65 @@ model Summary {
   version  DocumentVersion @relation(fields: [versionId, documentId], references: [id, documentId], onDelete: Cascade)
 
   @@index([documentId])
+}
+
+model DocumentEmbedding {
+  id         String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId     String                @db.Uuid
+  documentId String                @db.Uuid
+  versionId  String                @unique @db.Uuid
+  model      String                @db.VarChar(128)
+  inputHash  String                @db.Char(64)
+  embedding  Unsupported("vector")
+  createdAt  DateTime              @default(now()) @db.Timestamptz(3)
+  updatedAt  DateTime              @default(now()) @updatedAt @db.Timestamptz(3)
+
+  user     User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  document Document        @relation(fields: [documentId, userId], references: [id, userId], onDelete: Cascade)
+  version  DocumentVersion @relation(fields: [versionId, documentId], references: [id, documentId], onDelete: Cascade)
+
+  @@index([documentId])
+  @@index([userId])
+}
+
+model FolderEmbedding {
+  folderId  String                @id @db.Uuid
+  userId    String                @db.Uuid
+  model     String                @db.VarChar(128)
+  inputHash String                @db.Char(64)
+  embedding Unsupported("vector")
+  updatedAt DateTime              @default(now()) @updatedAt @db.Timestamptz(3)
+
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  folder Folder @relation(fields: [folderId, userId], references: [id, userId], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model FolderSuggestion {
+  id            String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId        String           @db.Uuid
+  documentId    String           @db.Uuid
+  folderId      String?          @db.Uuid
+  newFolderName String?          @db.VarChar(100)
+  newParentId   String?          @db.Uuid
+  groupKey      String           @db.VarChar(64)
+  reason        String?          @db.VarChar(300)
+  score         Decimal          @db.Decimal(4, 3)
+  mode          OrganizeMode
+  status        SuggestionStatus @default(PENDING)
+  appliedAt     DateTime?        @db.Timestamptz(3)
+  decidedAt     DateTime?        @db.Timestamptz(3)
+  createdAt     DateTime         @default(now()) @db.Timestamptz(3)
+  updatedAt     DateTime         @default(now()) @updatedAt @db.Timestamptz(3)
+
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  document  Document @relation(fields: [documentId, userId], references: [id, userId], onDelete: Cascade)
+  folder    Folder?  @relation("SuggestionFolder", fields: [folderId, userId], references: [id, userId], onDelete: Cascade)
+  newParent Folder?  @relation("SuggestionParent", fields: [newParentId, userId], references: [id, userId], onDelete: Cascade)
+
+  @@index([userId, status])
+  @@index([folderId])
 }
 
 model ExtractedMetadata {

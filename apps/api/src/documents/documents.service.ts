@@ -50,7 +50,7 @@ interface Blocked { conflict: DuplicateCheck; documentId: string; retryVersionId
 type Plan = Blocked | Reserved;
 export interface UploadDecision { mode: 'new' | 'supplement'; targetId?: string }
 const SUMMARY_SELECT = {
-  id: true, title: true, createdAt: true, updatedAt: true, typeCode: true, folderId: true, originalTrashedAt: true,
+  id: true, title: true, createdAt: true, updatedAt: true, typeCode: true, folderId: true, originalTrashedAt: true, organizeRequestedAt: true,
   versions: {
     orderBy: { number: 'desc' }, take: 1,
     select: { id: true, originalFilename: true, mimeType: true, byteSize: true, parseState: true, parseErrorCode: true, pageCount: true, updatedAt: true },
@@ -73,6 +73,7 @@ function toSummary(row: SummaryRow): DocumentSummary {
     updatedAt: row.updatedAt > version.updatedAt ? row.updatedAt : version.updatedAt,
     pageCount: version.pageCount,
     summaryStatus: row.summaries.find((summary) => summary.versionId === version.id)?.status ?? null,
+    organizing: row.organizeRequestedAt !== null,
     originalInTrash,
   };
 }
@@ -246,7 +247,9 @@ export class DocumentsService {
 
   async upload(
     userId: string, file: UploadedFile | undefined, requestedTitle?: string, folderId: string | null = null, decision?: UploadDecision,
+    autoOrganize = false,
   ): Promise<UploadResult> {
+    if (autoOrganize && folderId) throw fieldError('autoOrganize', 'Tự phân loại chỉ dùng khi tải lên ngoài thư mục; bỏ chọn thư mục hoặc tắt tự phân loại.');
     if (!file) throw fieldError('file', 'Chọn một tệp để tải lên.');
     if (file.size === 0) throw fieldError('file', 'Tệp rỗng, không có gì để lưu.');
     if (file.size > MAX_UPLOAD_BYTES) throw fieldError('file', TOO_LARGE_MESSAGE, HttpStatus.PAYLOAD_TOO_LARGE);
@@ -274,7 +277,7 @@ export class DocumentsService {
       try {
         plan = await this.prisma.$transaction(async (transaction) => this.reserve(transaction, {
           userId, sha256, size: file.size, storedBytes, documentId, versionId, copyId, keyRef: key.keyRef,
-          title, mimeType: type.mimeType, fileName, folderId, decision,
+          title, mimeType: type.mimeType, fileName, folderId, decision, autoOrganize,
         }));
       } catch (error) {
         dek.fill(0);
@@ -333,6 +336,7 @@ export class DocumentsService {
   private async reserve(transaction: Prisma.TransactionClient, input: {
     userId: string; sha256: string; size: number; storedBytes: number; documentId: string; versionId: string;
     copyId: string; keyRef: string; title: string; mimeType: string; fileName: string; folderId: string | null; decision?: UploadDecision;
+    autoOrganize?: boolean;
   }): Promise<Plan | null> {
     const { userId, sha256, documentId, versionId, copyId, keyRef, title, storedBytes, fileName, folderId } = input;
     const file = { size: input.size };
@@ -367,7 +371,9 @@ export class DocumentsService {
       await this.assertFolder(transaction, userId, folderId);
       const free = await freeDocumentTitle(transaction, userId, folderId, title);
       renamed = free.renamed;
-      await transaction.document.create({ data: { id: documentId, userId, title: free.name, folderId, source: 'WEB_UPLOAD' } });
+      await transaction.document.create({
+        data: { id: documentId, userId, title: free.name, folderId, source: 'WEB_UPLOAD', organizeRequestedAt: input.autoOrganize ? new Date() : null },
+      });
       await transaction.documentVersion.create({
         data: {
           id: versionId, userId, documentId, number: 1, sha256, byteSize: BigInt(file.size),
@@ -404,7 +410,15 @@ export class DocumentsService {
       if (folderId !== current.folderId) await this.assertFolder(transaction, userId, folderId);
       const free = await freeDocumentTitle(transaction, userId, folderId, wanted ?? current.title, current.id);
       if (free.name !== current.title || folderId !== current.folderId) {
-        await transaction.document.update({ where: { id: current.id }, data: { title: free.name, folderId, revision: { increment: 1 } } });
+        await transaction.document.update({
+          where: { id: current.id },
+          data: { title: free.name, folderId, revision: { increment: 1 }, ...(folderId !== current.folderId ? { organizeRequestedAt: null } : {}) },
+        });
+        if (folderId !== current.folderId) {
+          await transaction.folderSuggestion.updateMany({
+            where: { userId, documentId: current.id, status: 'PENDING' }, data: { status: 'STALE', decidedAt: new Date() },
+          });
+        }
       }
       return free.renamed;
     });

@@ -5,6 +5,8 @@ import { API_CONFIG, ApiConfig } from '../config';
 import { ClaimedJob, JobQueue } from '../jobs/job-queue.service';
 import { DocumentUnavailableError, RetentionService } from '../retention/retention.service';
 import { MaintenanceService } from '../retention/maintenance.service';
+import { EmbedService } from '../organize/embed.service';
+import { OrganizeService } from '../organize/organize.service';
 import { ParseService } from '../parsing/parse.service';
 import { SummaryService } from '../summary/summary.service';
 
@@ -25,12 +27,16 @@ export class WorkerRunner {
     @Inject(MaintenanceService) private readonly maintenance: MaintenanceService,
     @Inject(ParseService) private readonly parser: ParseService,
     @Inject(SummaryService) private readonly summaries: SummaryService,
+    @Inject(EmbedService) private readonly embeddings: EmbedService,
+    @Inject(OrganizeService) private readonly organizer: OrganizeService,
     @Inject(API_CONFIG) private readonly config: ApiConfig,
   ) {
     this.handlers = {
       PURGE: (job) => this.retention.purgeUser(job.userId),
       PARSE: (job) => this.parser.handle(job),
       SUMMARIZE: (job) => this.summaries.handle(job),
+      EMBED: (job) => this.embeddings.handle(job),
+      ORGANIZE: (job) => this.organizer.handle(job),
     };
     this.onDead = {
       PARSE: (job, code) => this.parser.markFailed(job, code),

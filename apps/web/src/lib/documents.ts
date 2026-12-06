@@ -18,6 +18,7 @@ export interface DocumentSummary {
   pageCount: number | null;
   summaryStatus: SummaryStatus | null;
   originalInTrash: boolean;
+  organizing: boolean;
 }
 
 export type SummaryStatus = 'PENDING' | 'READY' | 'FAILED';
@@ -191,7 +192,8 @@ export function matchesFilters(document: Pick<DocumentSummary, 'file' | 'folderI
   return true;
 }
 
-export const isChanging = (document: Pick<DocumentSummary, 'status' | 'originalDeleting'>) => isProcessing(document) || document.originalDeleting;
+export const isChanging = (document: Pick<DocumentSummary, 'status' | 'originalDeleting' | 'organizing'>) =>
+  isProcessing(document) || document.originalDeleting || document.organizing;
 
 const problemMessages: Record<string, string> = {
   NO_TEXT_LAYER: 'PDF này là ảnh scan.',
@@ -243,7 +245,7 @@ const statusLabels: Record<DocumentStatus, string> = {
   PENDING: 'Chờ đọc nội dung…', PROCESSING: 'Đang đọc nội dung…', SUCCEEDED: 'Đã đọc nội dung', FAILED: 'Chưa đọc được', UNSUPPORTED: 'Không đọc được',
 };
 
-type InfoFields = 'file' | 'pageCount' | 'status' | 'problem' | 'originalInTrash' | 'originalAvailable' | 'originalDeleting';
+type InfoFields = 'file' | 'pageCount' | 'status' | 'problem' | 'originalInTrash' | 'originalAvailable' | 'originalDeleting' | 'organizing';
 
 export function infoLine(document: Pick<DocumentSummary, InfoFields>): string {
   const parts = [fileTypeLabel(document)];
@@ -252,6 +254,7 @@ export function infoLine(document: Pick<DocumentSummary, InfoFields>): string {
   else parts.push(statusLabels[document.status]);
   if (document.originalInTrash) parts.push('Bản gốc trong thùng rác');
   else if (!isProcessing(document) && !document.originalAvailable && !document.originalDeleting) parts.push('Không còn bản gốc');
+  if (document.organizing) parts.push('Đang chờ phân loại');
   return parts.join(' · ');
 }
 
@@ -293,10 +296,11 @@ export const documentsApi = {
   get(id: string) {
     return authClient.request<DocumentSummary>(`/documents/${encodeURIComponent(id)}`);
   },
-  upload(file: File, userId: string, folderId: string | null = null, decision?: UploadDecision) {
+  upload(file: File, userId: string, folderId: string | null = null, decision?: UploadDecision, autoOrganize = false) {
     const form = new FormData();
     form.append('file', file, file.name);
     if (folderId) form.append('folderId', folderId);
+    if (autoOrganize) form.append('autoOrganize', 'true');
     if (decision) form.append('onDuplicate', decision.mode);
     if (decision?.targetId) form.append('targetId', decision.targetId);
     return authClient.request<UploadResult>('/documents', { method: 'POST', body: form }, { asUser: userId });

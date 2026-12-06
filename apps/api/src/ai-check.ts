@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { AiError, AiGateway } from './ai/ai-gateway';
 import { JsonSchema, nullable } from './ai/json-schema';
 import { readAiConfig } from './config';
+import { cosine } from './organize/organize-math';
 
 loadDotenv({ path: resolve(__dirname, '../.env'), quiet: true });
 
@@ -52,7 +53,27 @@ async function main(): Promise<void> {
   if (context !== null && context < 16_384) {
     console.log(`Cảnh báo: Ollama đang cấp ${context} token ngữ cảnh; tài liệu dài sẽ bị cắt. Đặt OLLAMA_CONTEXT_LENGTH=16384 rồi khởi động lại Ollama.`);
   }
-  if (!ok) process.exitCode = 1;
+  const embedded = await checkEmbeddings(gateway, config.embedModel);
+  if (!ok || !embedded) process.exitCode = 1;
+}
+
+async function checkEmbeddings(gateway: AiGateway, model: string | undefined): Promise<boolean> {
+  if (!model) {
+    console.log('Chưa đặt AI_EMBED_MODEL nên bỏ qua kiểm tra vector (cần cho tự phân loại).');
+    return true;
+  }
+  const started = Date.now();
+  const [lesson, exam, photo] = await gateway.embed([
+    'Tên: Bai tap tuan 3\nTóm tắt: Bài tập Giải tích 2 về tích phân bội và đổi biến.',
+    'Tên: De thi giua ky\nTóm tắt: Đề thi giữa kỳ môn Giải tích 2, gồm 4 câu về tích phân.',
+    'Tên: IMG 0412\nTóm tắt: Ảnh hồ Xuân Hương ở Đà Lạt lúc sáng sớm, có sương mù.',
+  ]);
+  const same = cosine(lesson, exam);
+  const different = cosine(lesson, photo);
+  console.log(`Vector (${model}): ${lesson.length} chiều, ${Date.now() - started} ms; cùng môn ${same.toFixed(3)}, khác chủ đề ${different.toFixed(3)}.`);
+  const ok = same > different;
+  console.log(ok ? 'Tài liệu cùng chủ đề gần nhau hơn, đúng như mong đợi.' : 'Vector chưa phân biệt được chủ đề; kiểm tra lại model embedding.');
+  return ok;
 }
 
 main().catch((error: unknown) => {

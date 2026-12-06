@@ -9,7 +9,7 @@ import type { DocumentFilters, DocumentStatus, DocumentSummary, DocumentTypeFilt
 const doc = (patch: Partial<DocumentSummary> = {}): DocumentSummary => ({
   id: '00000000-0000-4000-8000-000000000001', title: 'Hợp đồng', createdAt: '2026-11-01T00:00:00.000Z', updatedAt: '2026-11-02T00:00:00.000Z',
   typeCode: null, folderId: null, status: 'SUCCEEDED', problem: null, file: { name: 'a.pdf', mimeType: 'application/pdf', byteSize: 1000 },
-  originalAvailable: true, originalDeleting: false, pageCount: null, summaryStatus: null, originalInTrash: false, ...patch,
+  originalAvailable: true, originalDeleting: false, pageCount: null, summaryStatus: null, originalInTrash: false, organizing: false, ...patch,
 });
 const file = (mimeType: string) => ({ name: 'a', mimeType, byteSize: 1 });
 const STATUSES: DocumentStatus[] = ['PENDING', 'PROCESSING', 'SUCCEEDED', 'FAILED', 'UNSUPPORTED'];
@@ -178,4 +178,10 @@ test('editing a summary: the form starts from what is shown, empty or too long t
   const none: SummaryView = { ...text, status: 'NONE', text: null, keyPoints: [], updatedAt: null };
   const fresh = summaryEdit({ ...summaryForm(none), text: 'Tự viết.' }, none, false);
   assert.equal('edit' in fresh && fresh.edit.expectedUpdatedAt, null, 'writing the first summary expects none to exist');
+});
+
+test('a document waiting to be organized says so and keeps being refreshed', () => {
+  assert.equal(infoLine(doc({ organizing: true })), 'PDF · 1000 B · Đang chờ phân loại');
+  assert.equal(isChanging(doc({ organizing: true })), true);
+  assert.equal(isChanging(doc()), false);
 });

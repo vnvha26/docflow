@@ -1,7 +1,8 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
-import { API_CONFIG, OcrConfig } from '../config';
+import { AiConfig, API_CONFIG, OcrConfig } from '../config';
 import { FileVault } from '../crypto/file-vault.service';
 import { PrismaService } from '../database/prisma.service';
+import { EMBED_ATTEMPTS, EMBED_PRIORITY, ORGANIZE_ATTEMPTS, ORGANIZE_PRIORITY } from '../organize/embed.service';
 import { parserVersion } from '../parsing/text';
 import { ObjectStorage } from '../storage/object-storage';
 import { SUMMARY_ATTEMPTS, SUMMARY_PRIORITY } from '../summary/summary.service';
@@ -13,6 +14,7 @@ const ABANDONED_UPLOAD_MS = 60 * 60_000;
 const OUTAGE_CODES = ['OCR_UNAVAILABLE'];
 const OUTAGE_RETRY_MINUTES = 10;
 const OUTAGE_MAX_JOBS = 20;
+const EMBED_MAX_JOBS = 5;
 
 @Injectable()
 export class MaintenanceService {
@@ -24,7 +26,7 @@ export class MaintenanceService {
     @Inject(RetentionService) private readonly retention: RetentionService,
     @Inject(FileVault) private readonly vault: FileVault,
     @Inject(TrashService) private readonly trash: TrashService,
-    @Inject(API_CONFIG) private readonly config: { ocr: OcrConfig },
+    @Inject(API_CONFIG) private readonly config: { ocr: OcrConfig; ai: AiConfig },
   ) {}
 
   async sweepAbandonedUploads(): Promise<number> {
@@ -153,6 +155,44 @@ export class MaintenanceService {
       ON CONFLICT ("idempotencyKey") DO NOTHING`;
   }
 
+  async resumeEmbeddings(limit = 50): Promise<number> {
+    const model = this.config.ai.embedModel;
+    if (!model) return 0;
+    const embeds = await this.prisma.$executeRaw`
+      INSERT INTO "AIJob" ("userId", "kind", "documentId", "versionId", "idempotencyKey", "priority", "maxAttempts", "updatedAt")
+      SELECT v."userId", 'EMBED', v."documentId", v."id", 'embed:' || v."id" || ':' || md5(${model}) || ':r' || n."total"::text,
+        ${EMBED_PRIORITY}, ${EMBED_ATTEMPTS}, now()
+      FROM "DocumentVersion" v
+      JOIN "Document" d ON d."id" = v."documentId" AND d."deletedAt" IS NULL
+      JOIN LATERAL (
+        SELECT count(*) AS "total" FROM "AIJob" a WHERE a."versionId" = v."id" AND a."kind" = 'EMBED'
+      ) n ON true
+      WHERE v."number" = (SELECT max(w."number") FROM "DocumentVersion" w WHERE w."documentId" = v."documentId")
+        AND n."total" < ${EMBED_MAX_JOBS}
+        AND NOT EXISTS (SELECT 1 FROM "DocumentEmbedding" e WHERE e."versionId" = v."id" AND e."model" = ${model})
+        AND NOT EXISTS (
+          SELECT 1 FROM "AIJob" a WHERE a."documentId" = d."id" AND a."kind" IN ('PARSE', 'SUMMARIZE', 'EMBED')
+            AND a."status" IN ('QUEUED', 'RUNNING', 'FAILED'))
+        AND (EXISTS (SELECT 1 FROM "Summary" s WHERE s."versionId" = v."id" AND s."status" = 'READY')
+          OR (d."organizeRequestedAt" IS NOT NULL AND v."parseState" IN ('SUCCEEDED', 'FAILED', 'UNSUPPORTED')
+            AND NOT EXISTS (SELECT 1 FROM "Summary" s WHERE s."versionId" = v."id" AND s."status" = 'PENDING')))
+      ORDER BY v."createdAt"
+      LIMIT ${limit}
+      ON CONFLICT ("idempotencyKey") DO NOTHING`;
+    const organize = await this.prisma.$executeRaw`
+      INSERT INTO "AIJob" ("userId", "kind", "idempotencyKey", "priority", "maxAttempts", "updatedAt")
+      SELECT u."userId", 'ORGANIZE', 'organize:' || u."userId" || ':' || gen_random_uuid(), ${ORGANIZE_PRIORITY}, ${ORGANIZE_ATTEMPTS}, now()
+      FROM (
+        SELECT DISTINCT d."userId" FROM "Document" d
+        JOIN "DocumentEmbedding" e ON e."documentId" = d."id" AND e."model" = ${model}
+        WHERE d."organizeRequestedAt" IS NOT NULL AND d."deletedAt" IS NULL
+      ) u
+      WHERE NOT EXISTS (
+        SELECT 1 FROM "AIJob" a WHERE a."userId" = u."userId" AND a."kind" = 'ORGANIZE' AND a."status" IN ('QUEUED', 'RUNNING', 'FAILED'))
+      ON CONFLICT ("idempotencyKey") DO NOTHING`;
+    return embeds + organize;
+  }
+
   async rewrapKeys(limit = 200): Promise<number> {
     const active = this.vault.activeKekId;
     const copies = await this.prisma.fileCopy.findMany({
@@ -176,7 +216,7 @@ export class MaintenanceService {
     return rewrapped;
   }
 
-  async runOnce(): Promise<{ trashPurged: number; deleted: number; removed: number; abandoned: number; rewrapped: number; parseQueued: number; parseFailed: number; summaryQueued: number }> {
+  async runOnce(): Promise<{ trashPurged: number; deleted: number; removed: number; abandoned: number; rewrapped: number; parseQueued: number; parseFailed: number; summaryQueued: number; embedQueued: number }> {
     const trashPurged = await this.trash.purgeExpired();
     const { deleted } = await this.retention.deletePendingBlobs();
     const removed = await this.retention.sweepPurged();
@@ -184,6 +224,7 @@ export class MaintenanceService {
     const rewrapped = await this.rewrapKeys();
     const parse = await this.resumeParsing();
     const summaryQueued = await this.resumeSummaries();
-    return { trashPurged, deleted, removed, abandoned, rewrapped, parseQueued: parse.queued, parseFailed: parse.failed, summaryQueued };
+    const embedQueued = await this.resumeEmbeddings();
+    return { trashPurged, deleted, removed, abandoned, rewrapped, parseQueued: parse.queued, parseFailed: parse.failed, summaryQueued, embedQueued };
   }
 }
