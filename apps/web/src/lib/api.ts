@@ -232,6 +232,52 @@ export class AuthClient {
     return result;
   }
 
+  async upload<T>(path: string, body: FormData, options: RequestOptions & { onProgress?: (percent: number) => void } = {}): Promise<T> {
+    if (!options.onProgress || typeof XMLHttpRequest === 'undefined') {
+      return this.request<T>(path, { method: 'POST', body }, options);
+    }
+    if (this.#loggingOut) throw new StaleSessionError();
+    if (options.asUser !== undefined && this.#snapshot.user?.id !== options.asUser) throw new StaleSessionError();
+    const epoch = this.#epoch;
+    const token = this.#token;
+    const owner = options.asUser ?? this.#snapshot.user?.id ?? null;
+    const send = (bearer: string | null) => new Promise<{ status: number; text: string }>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', `/api${path}`);
+      xhr.withCredentials = true;
+      if (bearer) xhr.setRequestHeader('Authorization', `Bearer ${bearer}`);
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable && event.total > 0 && epoch === this.#epoch) {
+          options.onProgress!(Math.min(99, Math.round((event.loaded / event.total) * 100)));
+        }
+      };
+      xhr.onload = () => resolve({ status: xhr.status, text: xhr.responseText });
+      xhr.onerror = () => reject(new ApiError('Không thể kết nối đến DocFlow. Kiểm tra kết nối rồi thử lại.'));
+      xhr.onabort = () => reject(new ApiError('Tải lên đã bị hủy.'));
+      xhr.send(body);
+    });
+    let reply = await send(token);
+    if (epoch !== this.#epoch) throw new StaleSessionError();
+    if (reply.status === 401) {
+      if (token === this.#token) await this.refresh();
+      if (epoch !== this.#epoch) throw new StaleSessionError();
+      if (owner !== null && this.#snapshot.user?.id !== owner) throw new StaleSessionError();
+      reply = await send(this.#token);
+      if (epoch !== this.#epoch) throw new StaleSessionError();
+      if (reply.status === 401) {
+        this.#token = null;
+        this.#publish(null, true);
+      }
+    }
+    const response = new Response(reply.status === 204 ? null : reply.text, {
+      status: reply.status,
+      headers: { 'Content-Type': 'application/json' },
+    });
+    const result = await this.#decode<T>(response);
+    if (epoch !== this.#epoch) throw new StaleSessionError();
+    return result;
+  }
+
   async download(path: string): Promise<{ blob: Blob; fileName: string | null }> {
     const epoch = this.#epoch;
     const response = await this.#authorized(path, {});

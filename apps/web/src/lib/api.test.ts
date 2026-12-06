@@ -424,3 +424,64 @@ test('file names fall back to the ASCII form and failed downloads surface the se
   await client.restore();
   await assert.rejects(client.download('/documents/x/original'), (error: unknown) => error instanceof ApiError && error.status === 404 && /bản gốc/.test(error.message));
 });
+
+test('upload with progress reports percentages, retries once on 401 and refuses cross-account replay', async () => {
+  const other: User = { ...user, id: 'u-2', email: 'khac@example.com' };
+  let refreshes = 0;
+  let attempts = 0;
+  const authHeaders: (string | null)[] = [];
+  const percents: number[] = [];
+  const client = newClient(async () => {
+    refreshes++;
+    if (refreshes === 1) return session('token-1');
+    if (refreshes === 2) return session('token-2');
+    return Response.json({ accessToken: 'token-b', expiresIn: 900, user: other });
+  });
+  await client.restore();
+  const previousXhr = (globalThis as { XMLHttpRequest?: unknown }).XMLHttpRequest;
+  class FakeXhr {
+    status = 0;
+    responseText = '';
+    withCredentials = false;
+    headers = new Map<string, string>();
+    upload: { onprogress: ((event: { lengthComputable: boolean; loaded: number; total: number }) => void) | null } = { onprogress: null };
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    onabort: (() => void) | null = null;
+    open(_method: string, url: string) { assert.equal(url, '/api/documents'); }
+    setRequestHeader(key: string, value: string) { this.headers.set(key, value); }
+    send() {
+      attempts++;
+      authHeaders.push(this.headers.get('Authorization') ?? null);
+      this.upload.onprogress?.({ lengthComputable: true, loaded: 50, total: 100 });
+      this.upload.onprogress?.({ lengthComputable: true, loaded: 100, total: 100 });
+      if (attempts === 1 || attempts === 3) {
+        this.status = 401;
+        this.responseText = JSON.stringify({ message: 'Hết hạn' });
+      } else {
+        this.status = 201;
+        this.responseText = JSON.stringify({ document: { id: 'd-1' }, duplicate: false });
+      }
+      this.onload?.();
+    }
+  }
+  (globalThis as { XMLHttpRequest?: unknown }).XMLHttpRequest = FakeXhr;
+  try {
+    const form = new FormData();
+    form.append('file', new Blob(['abc']), 'a.txt');
+    const saved = await client.upload<{ document: { id: string } }>('/documents', form, {
+      asUser: user.id, onProgress: (percent) => percents.push(percent),
+    });
+    assert.equal(saved.document.id, 'd-1');
+    assert.deepEqual(authHeaders, ['Bearer token-1', 'Bearer token-2']);
+    assert.deepEqual(percents, [50, 99, 50, 99]);
+    await assert.rejects(
+      client.upload('/documents', form, { asUser: user.id, onProgress: () => undefined }),
+      StaleSessionError,
+    );
+    assert.equal(authHeaders.length, 3, 'never replayed under account B after refresh switched users');
+  } finally {
+    if (previousXhr === undefined) delete (globalThis as { XMLHttpRequest?: unknown }).XMLHttpRequest;
+    else (globalThis as { XMLHttpRequest?: unknown }).XMLHttpRequest = previousXhr;
+  }
+});

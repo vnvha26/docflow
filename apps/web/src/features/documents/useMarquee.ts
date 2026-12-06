@@ -2,10 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import { boxBetween, edgeScroll, mergeSelection, movedEnough, shiftBox, touches } from '../../lib/marquee';
 import type { Box, Point } from '../../lib/marquee';
 
-const BLOCKED = 'button, a, input, select, textarea, label, summary, details, dialog, .folder-pane, .document-type, .document-info';
+const BLOCKED = 'button, a, input, select, textarea, label, summary, details, dialog, .folder-pane, .organize-box, .toast-stack, .document-type, .document-info';
 const AREA = '.account-main';
 const ROW = '[data-document-id]';
-const KEEPS = '.document-list, .bulk-bar';
+const KEEPS = '.document-list, .bulk-bar, .toast-stack';
 
 function mayStart(target: EventTarget | null) {
   return target instanceof Element && Boolean(target.closest(AREA)) && !target.closest(BLOCKED);

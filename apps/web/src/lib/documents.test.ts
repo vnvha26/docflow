@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  canViewOriginal, DOCX_MIME, fileTypeLabel, formatBytes, infoLine, isChanging, isProcessing, matchesFilters, MAX_UPLOAD_BYTES, precheck, problemMessage,
-  photoView, splitItems, summaryEdit, summaryForm, summaryState, titleProblem,
+  canViewOriginal, DOCX_MIME, fileBadgeKind, fileBadgeText, fileTypeLabel, formatBytes, infoLine, isChanging, isProcessing, matchesFilters,
+  MAX_UPLOAD_BYTES, photoView, precheck, problemMessage, splitItems, summaryButtonMeta, summaryEdit, summaryForm, summaryState, titleProblem,
 } from './documents.ts';
 import type { DocumentFilters, DocumentStatus, DocumentSummary, DocumentTypeFilter, PhotoDetails, SummaryView } from './documents.ts';
 
@@ -184,4 +184,19 @@ test('a document waiting to be organized says so and keeps being refreshed', () 
   assert.equal(infoLine(doc({ organizing: true })), 'PDF · 1000 B · Đang chờ phân loại');
   assert.equal(isChanging(doc({ organizing: true })), true);
   assert.equal(isChanging(doc()), false);
+});
+
+test('file badges and summary button state reflect each file type and AI status', () => {
+  assert.deepEqual(
+    ['application/pdf', DOCX_MIME, 'text/plain', 'text/markdown', 'image/png', 'image/jpeg', 'image/webp', 'application/zip']
+      .map((mime) => [fileBadgeKind(doc({ file: file(mime) })), fileBadgeText(doc({ file: file(mime) }))]),
+    [['pdf', 'PDF'], ['docx', 'DOCX'], ['txt', 'TXT'], ['md', 'MD'], ['image', 'PNG'], ['image', 'JPG'], ['image', 'WEBP'], ['file', 'TỆP']],
+  );
+  assert.equal(summaryButtonMeta(doc({ summaryStatus: null })).tone, 'idle');
+  assert.equal(summaryButtonMeta(doc({ summaryStatus: 'READY' })).tone, 'ready');
+  assert.equal(summaryButtonMeta(doc({ summaryStatus: 'PENDING' })).tone, 'pending');
+  assert.equal(summaryButtonMeta(doc({ summaryStatus: 'FAILED' })).tone, 'failed');
+  const photo = doc({ problem: 'IMAGE_NO_TEXT', summaryStatus: 'READY' });
+  assert.equal(summaryButtonMeta(photo).shortLabel, 'Mô tả');
+  assert.match(summaryButtonMeta(photo).title, /mô tả ảnh/);
 });

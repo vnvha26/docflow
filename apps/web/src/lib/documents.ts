@@ -239,6 +239,49 @@ const typeLabels: Record<string, string> = {
   'image/webp': 'Ảnh WebP',
 };
 
+export type FileBadgeKind = 'pdf' | 'docx' | 'txt' | 'md' | 'image' | 'file';
+export type SummaryButtonTone = 'ready' | 'pending' | 'failed' | 'idle';
+
+const badgeTexts: Record<string, string> = {
+  'application/pdf': 'PDF',
+  [DOCX_MIME]: 'DOCX',
+  'text/plain': 'TXT',
+  [MARKDOWN_MIME]: 'MD',
+  'image/png': 'PNG',
+  'image/jpeg': 'JPG',
+  'image/webp': 'WEBP',
+};
+
+export function fileBadgeKind(document: Pick<DocumentSummary, 'file'>): FileBadgeKind {
+  const mime = document.file.mimeType;
+  if (mime === 'application/pdf') return 'pdf';
+  if (mime === DOCX_MIME) return 'docx';
+  if (mime === 'text/plain') return 'txt';
+  if (mime === MARKDOWN_MIME) return 'md';
+  if (IMAGE_MIMES.includes(mime)) return 'image';
+  return 'file';
+}
+
+export const fileBadgeText = (document: Pick<DocumentSummary, 'file'>) => badgeTexts[document.file.mimeType] ?? 'TỆP';
+
+export function summaryButtonMeta(document: Pick<DocumentSummary, 'summaryStatus' | 'problem' | 'title'>): {
+  tone: SummaryButtonTone; title: string; ariaLabel: string; shortLabel: string;
+} {
+  const photo = isPhotoDocument(document);
+  const noun = photo ? 'mô tả ảnh' : 'tóm tắt';
+  const shortLabel = photo ? 'Mô tả' : 'Tóm tắt';
+  if (document.summaryStatus === 'READY') {
+    return { tone: 'ready', title: `Xem ${noun} (đã sẵn sàng)`, ariaLabel: `Xem ${noun} ${document.title} (đã sẵn sàng)`, shortLabel };
+  }
+  if (document.summaryStatus === 'PENDING') {
+    return { tone: 'pending', title: `Đang tạo ${noun}…`, ariaLabel: `Đang tạo ${noun} ${document.title}`, shortLabel };
+  }
+  if (document.summaryStatus === 'FAILED') {
+    return { tone: 'failed', title: `Chưa tạo được ${noun} — bấm để xem hoặc thử lại`, ariaLabel: `${noun} lỗi cho ${document.title}, bấm để thử lại`, shortLabel };
+  }
+  return { tone: 'idle', title: `Xem ${noun}`, ariaLabel: `Xem ${noun} ${document.title}`, shortLabel };
+}
+
 export const fileTypeLabel = (document: Pick<DocumentSummary, 'file'>) => typeLabels[document.file.mimeType] ?? 'TỆP';
 
 const statusLabels: Record<DocumentStatus, string> = {
@@ -296,14 +339,14 @@ export const documentsApi = {
   get(id: string) {
     return authClient.request<DocumentSummary>(`/documents/${encodeURIComponent(id)}`);
   },
-  upload(file: File, userId: string, folderId: string | null = null, decision?: UploadDecision, autoOrganize = false) {
+  upload(file: File, userId: string, folderId: string | null = null, decision?: UploadDecision, autoOrganize = false, onProgress?: (percent: number) => void) {
     const form = new FormData();
     form.append('file', file, file.name);
     if (folderId) form.append('folderId', folderId);
     if (autoOrganize) form.append('autoOrganize', 'true');
     if (decision) form.append('onDuplicate', decision.mode);
     if (decision?.targetId) form.append('targetId', decision.targetId);
-    return authClient.request<UploadResult>('/documents', { method: 'POST', body: form }, { asUser: userId });
+    return authClient.upload<UploadResult>('/documents', form, { asUser: userId, onProgress });
   },
   check(sha256: string, size: number, folderId: string | null, userId: string) {
     return authClient.request<DuplicateCheck>('/documents/check', {

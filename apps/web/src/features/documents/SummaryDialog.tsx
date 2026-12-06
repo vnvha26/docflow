@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ApiError } from '../../lib/api';
-import { documentsApi, summaryState } from '../../lib/documents';
+import { Icon } from '../../components/Brand';
+import { ApiError, StaleSessionError } from '../../lib/api';
+import { canViewOriginal, documentsApi, summaryState } from '../../lib/documents';
 import type { DocumentSummary, SummaryView } from '../../lib/documents';
+import { openOriginal } from './original-file';
 import { SummaryEditor } from './SummaryEditor';
 
 interface Props {
@@ -17,6 +19,7 @@ export function SummaryDialog({ document, userId, onClose }: Props) {
   const [view, setView] = useState<SummaryView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [requesting, setRequesting] = useState(false);
+  const [opening, setOpening] = useState(false);
   const [editing, setEditing] = useState(false);
 
   useEffect(() => {
@@ -29,7 +32,9 @@ export function SummaryDialog({ document, userId, onClose }: Props) {
       setView(await documentsApi.summary(document.id, userId));
       setError(null);
     } catch (caught) {
-      setError(caught instanceof ApiError ? caught.message : 'Không tải được tóm tắt. Vui lòng thử lại.');
+      if (!(caught instanceof StaleSessionError)) {
+        setError(caught instanceof ApiError ? caught.message : 'Không tải được tóm tắt. Vui lòng thử lại.');
+      }
     }
   }, [document.id, userId]);
 
@@ -38,10 +43,17 @@ export function SummaryDialog({ document, userId, onClose }: Props) {
   const state = view ? summaryState(view, document) : null;
   const working = state?.kind === 'working' && !editing;
   const photo = document.problem === 'IMAGE_NO_TEXT' || Boolean(view?.details);
+  const mayOpenOriginal = canViewOriginal(document);
+
   useEffect(() => {
     if (!working) return;
-    const timer = window.setInterval(() => { void load(); }, POLL_MS);
-    return () => window.clearInterval(timer);
+    const tick = () => { if (!window.document.hidden) void load(); };
+    const timer = window.setInterval(tick, POLL_MS);
+    window.document.addEventListener('visibilitychange', tick);
+    return () => {
+      window.clearInterval(timer);
+      window.document.removeEventListener('visibilitychange', tick);
+    };
   }, [working, load]);
 
   async function request() {
@@ -50,22 +62,42 @@ export function SummaryDialog({ document, userId, onClose }: Props) {
       setView(await documentsApi.requestSummary(document.id, userId));
       setError(null);
     } catch (caught) {
-      setError(caught instanceof ApiError ? caught.message : 'Không gửi được yêu cầu tóm tắt. Vui lòng thử lại.');
+      if (!(caught instanceof StaleSessionError)) {
+        setError(caught instanceof ApiError ? caught.message : 'Không gửi được yêu cầu tóm tắt. Vui lòng thử lại.');
+      }
     } finally {
       setRequesting(false);
+    }
+  }
+
+  async function viewFile() {
+    setOpening(true);
+    try {
+      await openOriginal(document, 'view');
+    } catch (caught) {
+      if (!(caught instanceof StaleSessionError)) {
+        setError(caught instanceof Error ? caught.message : 'Chưa thể mở bản gốc.');
+      }
+    } finally {
+      setOpening(false);
     }
   }
 
   return <dialog ref={dialog} className="summary-dialog" aria-labelledby="summary-dialog-title" onClose={onClose}
     onClick={(event) => { if (event.target === dialog.current) dialog.current.close(); }}>
     <div className="summary-dialog-body">
-      <header>
-        <span className="auth-kicker">{photo ? 'MÔ TẢ ẢNH' : 'TÓM TẮT'}{editing ? ' · ĐANG SỬA' : ''}</span>
-        <h2 id="summary-dialog-title">{document.title}</h2>
+      <header className="modal-header">
+        <div className="modal-heading">
+          <span className="auth-kicker">{photo ? 'MÔ TẢ ẢNH' : 'TÓM TẮT'}{editing ? ' · ĐANG SỬA' : ''}</span>
+          <h2 id="summary-dialog-title">{document.title}</h2>
+        </div>
+        <button type="button" className="modal-close" aria-label="Đóng" title="Đóng" onClick={() => dialog.current?.close()}>
+          <Icon name="close" size={18} />
+        </button>
       </header>
       {editing && view && <SummaryEditor documentId={document.id} userId={userId} view={view} photo={photo}
         onSaved={(next) => { setView(next); setEditing(false); }} onConflict={() => { setEditing(false); void load(); }} onCancel={() => setEditing(false)} />}
-      {!editing && <div aria-live="polite">
+      {!editing && <div className="summary-content" aria-live="polite">
         {!state && !error && <p className="summary-empty"><span className="spinner spinner-tiny" /> Đang tải…</p>}
         {state?.kind === 'ready' && <>
           <p className="summary-text">{state.text}</p>
@@ -93,6 +125,9 @@ export function SummaryDialog({ document, userId, onClose }: Props) {
         {error && <p className="summary-error" role="alert">{error}</p>}
       </div>}
       {!editing && <div className="summary-dialog-actions">
+        {mayOpenOriginal && <button type="button" className="button-secondary summary-open-original" onClick={() => void viewFile()} disabled={opening}>
+          <Icon name="eye" size={15} />{opening ? 'Đang mở…' : 'Mở bản gốc'}
+        </button>}
         {view && state?.kind !== 'working' && <button type="button" className="button-secondary" onClick={() => setEditing(true)}>
           {state?.kind === 'ready' ? 'Sửa' : photo ? 'Tự viết mô tả' : 'Tự viết tóm tắt'}
         </button>}

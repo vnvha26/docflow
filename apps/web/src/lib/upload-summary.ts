@@ -1,8 +1,8 @@
 export type UploadState = 'waiting' | 'uploading' | 'asking' | 'done' | 'supplemented' | 'restored' | 'duplicate' | 'error';
 
-export interface UploadItem { key: string; name: string; state: UploadState; message?: string; savedAs?: string; target?: string }
+export interface UploadItem { key: string; name: string; state: UploadState; progress?: number; message?: string; savedAs?: string; target?: string }
 
-export interface UploadSummary { tone: 'busy' | 'done' | 'warn' | 'error'; text: string; details: string[] }
+export interface UploadSummary { tone: 'busy' | 'done' | 'warn' | 'error'; text: string; details: string[]; progress?: number }
 
 const quoted = (name: string) => `“${name}”`;
 const RUNNING: readonly UploadState[] = ['waiting', 'uploading'];
@@ -15,10 +15,15 @@ export function summarizeUploads(items: readonly UploadItem[]): UploadSummary | 
   const asking = items.filter((item) => item.state === 'asking');
   if (running.length) {
     const settled = items.length - running.length;
-    const text = items.length === 1
-      ? `Đang tải lên ${quoted(items[0].name)}…`
-      : `Đang tải lên ${Math.min(settled + 1, items.length)}/${items.length} tệp…`;
-    return { tone: 'busy', text, details: [] };
+    const active = running.find((item) => item.state === 'uploading' && typeof item.progress === 'number' && item.progress > 0);
+    if (items.length === 1) {
+      const percent = active?.progress;
+      const text = percent ? `Đang tải lên ${quoted(items[0].name)} (${percent}%)…` : `Đang tải lên ${quoted(items[0].name)}…`;
+      return percent ? { tone: 'busy', text, details: [], progress: percent } : { tone: 'busy', text, details: [] };
+    }
+    const overall = active ? Math.min(99, Math.round(((settled * 100) + active.progress!) / items.length)) : undefined;
+    const text = `Đang tải lên ${Math.min(settled + 1, items.length)}/${items.length} tệp${active ? ` (${active.progress}%)` : ''}…`;
+    return overall ? { tone: 'busy', text, details: [], progress: overall } : { tone: 'busy', text, details: [] };
   }
   if (asking.length) {
     const text = asking.length === 1 && items.length === 1
