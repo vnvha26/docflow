@@ -4,13 +4,14 @@ import { SettingsModule } from '../config';
 import { CryptoModule } from '../crypto/crypto.module';
 import { DatabaseModule } from '../database/database.module';
 import { JobsModule } from '../jobs/jobs.module';
+import { OrganizeModule } from '../organize/organize.module';
 import { ParsingModule } from '../parsing/parsing.module';
 import { RetentionModule } from '../retention/retention.module';
 import { SummaryModule } from '../summary/summary.module';
 import { WorkerRunner } from './worker.runner';
 
 @Module({
-  imports: [SettingsModule, DatabaseModule, JobsModule, CryptoModule, RetentionModule, ParsingModule, AiModule, SummaryModule],
+  imports: [SettingsModule, DatabaseModule, JobsModule, CryptoModule, RetentionModule, ParsingModule, AiModule, SummaryModule, OrganizeModule],
   providers: [WorkerRunner],
 })
 export class WorkerModule {}

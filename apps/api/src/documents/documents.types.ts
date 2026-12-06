@@ -20,6 +20,7 @@ export interface DocumentSummary {
   pageCount: number | null;
   summaryStatus: SummaryStatus | null;
   originalInTrash: boolean;
+  organizing: boolean;
 }
 
 

@@ -126,6 +126,13 @@ let aiServer;
 let aiUrl = 'http://127.0.0.1:9/v1';
 const aiRequests = [];
 
+function topic(value) {
+  const lower = value.toLowerCase();
+  if (lower.includes('giải tích') || lower.includes('giai-tich')) return [1, 0, 0, 0];
+  if (lower.includes('đà lạt') || lower.includes('da-lat')) return [0, 1, 0, 0];
+  return [0, 0, 0, 1];
+}
+
 async function startFakeAi() {
   aiServer = createHttpServer((incoming, response) => {
     let raw = '';
@@ -133,6 +140,21 @@ async function startFakeAi() {
     incoming.on('end', () => {
       const body = JSON.parse(raw || '{}');
       aiRequests.push(body);
+      if (incoming.url.endsWith('/embeddings')) {
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ model: 'fake-embed', data: body.input.map((input, index) => ({ index, embedding: topic(input) })) }));
+        return;
+      }
+      const system = body.messages?.[0]?.content ?? '';
+      const user = JSON.stringify(body.messages?.slice(1) ?? []);
+      if (system.includes('chọn thư mục phù hợp nhất') || system.includes('đặt tên tiếng Việt ngắn')) {
+        const answer = system.includes('chọn thư mục phù hợp nhất')
+          ? { choice: 'F1', sure: !user.split('Các thư mục')[0].includes('chua-chac'), reason: 'Cùng môn Giải tích 2.' }
+          : { name: 'Chuyến đi Đà Lạt', parent: 'ROOT' };
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ model: 'fake-ai', choices: [{ message: { role: 'assistant', content: JSON.stringify(answer) }, finish_reason: 'stop' }], usage: {} }));
+        return;
+      }
       const photo = JSON.stringify(body.messages ?? []).includes('"image_url"');
       const content = JSON.stringify(photo
         ? { summary: 'Ảnh giả: hai người trên bãi biển.', setting: 'outdoor', place: 'bãi biển', peopleCount: 2, people: 'hai người lớn', weather: 'sunny', timeOfDay: 'day', mainObjects: ['biển'], tags: ['biển'] }
@@ -149,7 +171,7 @@ const childEnv = (port) => ({
   ...process.env, NODE_ENV: 'test', DATABASE_URL: databaseUrl, ...(port ? { PORT: String(port) } : {}), WEB_ORIGIN: origin,
   JWT_SECRET: 'docflow-documents-integration-secret-32-chars', FILE_KEKS: fileKeks,
   S3_ENDPOINT: s3.endpoint, S3_ACCESS_KEY: s3.accessKeyId, S3_SECRET_KEY: s3.secretAccessKey, S3_BUCKET: s3.bucket,
-  ENCRYPTED_QUOTA_MB: '64', WORKER_POLL_MS: '100', WORKER_MAINTENANCE_MS: '400', OCR_BASE_URL: '', AI_BASE_URL: aiUrl, AI_API_KEY: '',
+  ENCRYPTED_QUOTA_MB: '64', WORKER_POLL_MS: '100', WORKER_MAINTENANCE_MS: '400', OCR_BASE_URL: '', AI_BASE_URL: aiUrl, AI_API_KEY: '', AI_EMBED_MODEL: 'fake-embed', ORGANIZE_WAIT_SECONDS: '3',
 });
 
 function startWorker() {
@@ -221,10 +243,11 @@ async function request(path, { method = 'GET', token, body, form, requestOrigin 
   return { status: response.status, body: json, raw, headers: response.headers };
 }
 
-function upload(user, files, { title, requestOrigin } = {}) {
+function upload(user, files, { title, requestOrigin, fields = {} } = {}) {
   const form = new FormData();
   for (const { name, data, type = 'application/octet-stream' } of [files].flat()) form.append('file', new Blob([data], { type }), name);
   if (title !== undefined) form.append('title', title);
+  for (const [key, value] of Object.entries(fields)) form.append(key, value);
   return request('/api/documents', { method: 'POST', token: user?.token, form, requestOrigin });
 }
 
@@ -304,6 +327,7 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
     users.d = await createUser('d');
     users.e = await createUser('e');
     users.f = await createUser('f');
+    users.g = await createUser('g');
   });
 
   after(async () => {
@@ -979,7 +1003,7 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
     }, 'the worker should summarise the document');
     assert.deepEqual([summary.text, summary.keyPoints, summary.partial, summary.canRequest], ['Tóm tắt giả của tài liệu.', ['Ý chính thứ nhất'], false, false]);
     assertPrivate(summary);
-    const sent = aiRequests.find((item) => JSON.stringify(item.messages).includes(body.toString('utf8').trim()));
+    const sent = aiRequests.find((item) => JSON.stringify(item.messages ?? []).includes(body.toString('utf8').trim()));
     assert.ok(sent, 'the stored text was sent to the AI server');
     assert.match(sent.messages.at(-1).content, /^<document>\n/);
     assert.equal((await request(`/api/documents/${doc.id}`, { token: owner.token })).body.summaryStatus, 'READY');
@@ -1009,7 +1033,7 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
       return described.status === 'READY';
     }, 'an ordinary photo should be described');
     assert.deepEqual([described.text, described.details.setting, described.details.peopleCount, described.keyPoints], ['Ảnh giả: hai người trên bãi biển.', 'outdoor', 2, []]);
-    const sentImage = aiRequests.find((item) => JSON.stringify(item.messages).includes('data:image/png;base64,'));
+    const sentImage = aiRequests.find((item) => JSON.stringify(item.messages ?? []).includes('data:image/png;base64,'));
     assert.ok(sentImage, 'the decrypted photo is sent to the AI server as an image');
     assert.equal((await db.summary.findFirstOrThrow({ where: { documentId: image.id } })).promptVersion, 'i2');
     const photoTemplate = { ...described.details, place: 'công viên', mainObjects: ['ghế đá'], tags: ['dạo chơi'] };
@@ -1520,11 +1544,11 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
     const user = users.b;
     const ids = [];
     for (let index = 0; index < 8; index++) {
-      ids.push((await db.aIJob.create({ data: { userId: user.id, kind: 'EMBED', idempotencyKey: `embed:${user.id}:${index}`, maxAttempts: 2 } })).id);
+      ids.push((await db.aIJob.create({ data: { userId: user.id, kind: 'CLASSIFY', idempotencyKey: `classify:${user.id}:${index}`, maxAttempts: 2 } })).id);
     }
     const one = new JobQueue(db);
     const two = new JobQueue(db);
-    const [first, second] = await Promise.all([one.claim(['EMBED'], 8), two.claim(['EMBED'], 8)]);
+    const [first, second] = await Promise.all([one.claim(['CLASSIFY'], 8), two.claim(['CLASSIFY'], 8)]);
     const claimed = [...first, ...second].map((job) => job.id).filter((id) => ids.includes(id));
     assert.equal(claimed.length, 8);
     assert.equal(new Set(claimed).size, 8, 'no job is claimed twice');
@@ -1535,7 +1559,7 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
     assert.equal(retried.status, 'FAILED');
     assert.ok(retried.availableAt > new Date(), 'a failed job waits before retrying');
     await db.aIJob.update({ where: { id: job.id }, data: { availableAt: new Date() } });
-    const [again] = await one.claim(['EMBED'], 1);
+    const [again] = await one.claim(['CLASSIFY'], 1);
     assert.equal(again.id, job.id);
     assert.equal(again.attempts, 2);
     assert.equal(await one.fail(again, 'TEST_FAILURE'), 'dead', 'the last attempt goes to DEAD');
@@ -1543,7 +1567,7 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
     const owner = first.includes(leased) ? one : two;
     await db.aIJob.update({ where: { id: leased.id }, data: { leaseUntil: new Date(Date.now() - 1_000) } });
     const thief = new JobQueue(db);
-    const [taken] = await thief.claim(['EMBED'], 1);
+    const [taken] = await thief.claim(['CLASSIFY'], 1);
     assert.equal(taken.id, leased.id, 'an expired lease is claimed again');
     assert.equal(await owner.complete(leased), false, 'the old owner can no longer complete it');
     assert.equal(await thief.complete(taken), true);
@@ -1816,6 +1840,93 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
       assert.equal(bad.status, 400, query);
       assert.ok(bad.body.fieldErrors?.sort || bad.body.fieldErrors?.cursor, query);
     }
+  });
+
+  test('organize: auto-organized uploads go into a matching folder, unsure ones wait for review, related loose ones become a new folder; accept, reject and undo are for the owner only', async () => {
+    const owner = users.g;
+    const auto = { fields: { autoOrganize: 'true' } };
+    const doc = async (id) => (await request(`/api/documents/${id}`, { token: owner.token })).body;
+    const view = async () => (await request('/api/organize', { token: owner.token })).body;
+    const folder = (await request('/api/folders', { method: 'POST', token: owner.token, body: { name: 'Giải tích 2' } })).body.folder;
+    const other = (await request('/api/folders', { method: 'POST', token: owner.token, body: { name: 'Khác' } })).body.folder;
+
+    const refused = await upload(owner, { name: 'giai-tich-x.txt', data: text() }, { fields: { autoOrganize: 'true', folderId: folder.id } });
+    assert.equal(refused.status, 400);
+    assert.ok(refused.body.fieldErrors.autoOrganize);
+
+    const bt1 = (await upload(owner, { name: 'giai-tich-bt1.txt', data: text() }, auto)).body.document;
+    const plain = (await upload(owner, { name: 'giai-tich-plain.txt', data: text() })).body.document;
+    assert.deepEqual([bt1.organizing, plain.organizing], [true, false]);
+    await eventually(async () => (await doc(bt1.id)).folderId === folder.id, 'a sure match should be moved without asking', 30_000);
+    assert.equal((await doc(bt1.id)).organizing, false);
+    let state = await view();
+    assertPrivate(state);
+    const moved = state.recent.find((item) => item.documentId === bt1.id);
+    assert.deepEqual([moved.folderId, moved.folderPath, moved.reason, moved.title], [folder.id, 'Giải tích 2', 'Cùng môn Giải tích 2.', 'giai-tich-bt1']);
+
+    const unsure = [];
+    for (const name of ['giai-tich-chua-chac-1.txt', 'giai-tich-chua-chac-2.txt']) unsure.push((await upload(owner, { name, data: text() }, auto)).body.document.id);
+    const lake = [];
+    for (const name of ['da-lat-1.txt', 'da-lat-2.txt']) lake.push((await upload(owner, { name, data: text() }, auto)).body.document.id);
+    await eventually(async () => {
+      state = await view();
+      return state.waiting === 0 && state.review.length === 2 && state.review.every((group) => group.items.length === 2);
+    }, 'unsure matches and the new-folder group should wait for review', 30_000);
+    const existing = state.review.find((group) => group.kind === 'EXISTING');
+    const fresh = state.review.find((group) => group.kind === 'NEW');
+    assert.deepEqual([existing.folderId, existing.folderPath, existing.items.map((item) => item.documentId).sort()], [folder.id, 'Giải tích 2', [...unsure].sort()]);
+    assert.deepEqual([fresh.name, fresh.parentId, typeof fresh.groupKey, fresh.items.map((item) => item.documentId).sort()], ['Chuyến đi Đà Lạt', null, 'string', [...lake].sort()]);
+    assert.equal(existing.groupKey, null);
+    assert.equal((await doc(plain.id)).folderId, null, 'uploads without the option are never touched');
+    assert.equal((await doc(unsure[0])).folderId, null, 'unsure matches stay where they are');
+
+    const first = existing.items.find((item) => item.documentId === unsure[0]).suggestionId;
+    const second = existing.items.find((item) => item.documentId === unsure[1]).suggestionId;
+    const [lakeKeep, lakeOther] = fresh.items;
+    const confirm = (items, extra = {}, token = owner.token, requestOrigin = undefined) =>
+      request('/api/organize/confirm', { method: 'POST', token, body: { items, ...extra }, ...(requestOrigin ? { requestOrigin } : {}) });
+    const stranger = users.a;
+    assert.equal((await confirm([{ suggestionId: first, action: 'suggested' }], {}, stranger.token)).status, 404);
+    assert.equal((await request('/api/organize/undo', { method: 'POST', token: stranger.token, body: { suggestionIds: [first] } })).status, 404);
+    assert.deepEqual((await request('/api/organize', { token: stranger.token })).body, { waiting: 0, review: [], recent: [] });
+    assert.equal((await confirm([{ suggestionId: first, action: 'suggested' }], {}, owner.token, 'https://evil.example')).status, 403);
+    assert.equal((await confirm([{ suggestionId: first, action: 'folder' }])).status, 400, 'choosing a folder needs its id');
+    const badName = await confirm([{ suggestionId: lakeKeep.suggestionId, action: 'suggested' }], { newFolders: [{ groupKey: fresh.groupKey, name: 'a/b' }] });
+    assert.deepEqual([badName.status, Boolean(badName.body.fieldErrors?.name)], [400, true]);
+
+    const race = await Promise.all([1, 2].map(() => confirm([{ suggestionId: first, action: 'suggested' }])));
+    assert.deepEqual(race.map((response) => response.status).sort(), [200, 409], 'two tabs confirming the same file: one wins');
+    assert.equal((await doc(unsure[0])).folderId, folder.id);
+
+    const confirmed = await confirm([
+      { suggestionId: second, action: 'skip' },
+      { suggestionId: lakeKeep.suggestionId, action: 'suggested' },
+      { suggestionId: lakeOther.suggestionId, action: 'folder', folderId: other.id },
+    ], { newFolders: [{ groupKey: fresh.groupKey, name: '  Đà Lạt 2026 ', parentId: null }] });
+    assert.deepEqual([confirmed.status, confirmed.body], [200, { moved: 2, skipped: 1 }]);
+    assert.equal((await doc(unsure[1])).folderId, null, 'a skipped file stays where it is');
+    const created = await db.folder.findFirstOrThrow({ where: { userId: owner.id, name: 'Đà Lạt 2026', deletedAt: null } });
+    assert.equal(created.parentId, null);
+    assert.deepEqual([(await doc(lakeKeep.documentId)).folderId, (await doc(lakeOther.documentId)).folderId], [created.id, other.id], 'each file goes where the user chose');
+    const statuses = await db.folderSuggestion.findMany({ where: { id: { in: [second, lakeKeep.suggestionId, lakeOther.suggestionId] } }, select: { id: true, status: true } });
+    const statusOf = (id) => statuses.find((row) => row.id === id).status;
+    assert.deepEqual([statusOf(second), statusOf(lakeKeep.suggestionId), statusOf(lakeOther.suggestionId)], ['REJECTED', 'ACCEPTED', 'REJECTED']);
+    assert.deepEqual((await view()).review, [], 'nothing left to review');
+
+    assert.equal((await request(`/api/documents/${bt1.id}`, { method: 'PATCH', token: owner.token, body: { folderId: other.id } })).status, 200);
+    const late = await request('/api/organize/undo', { method: 'POST', token: owner.token, body: { suggestionIds: [moved.suggestionId] } });
+    assert.deepEqual([late.status, late.body], [200, { undone: 0, skipped: 1 }], 'a file the user moved since is left alone');
+    assert.equal((await doc(bt1.id)).folderId, other.id);
+
+    const bt2 = (await upload(owner, { name: 'giai-tich-bt2.txt', data: text() }, auto)).body.document;
+    await eventually(async () => (await doc(bt2.id)).folderId === folder.id, 'the second exercise should be moved too', 30_000);
+    const again = (await view()).recent.find((item) => item.documentId === bt2.id);
+    const undone = await request('/api/organize/undo', { method: 'POST', token: owner.token, body: { suggestionIds: [again.suggestionId] } });
+    assert.deepEqual(undone.body, { undone: 1, skipped: 0 });
+    assert.equal((await doc(bt2.id)).folderId, null);
+    assert.equal((await db.folderSuggestion.findUniqueOrThrow({ where: { id: again.suggestionId } })).status, 'UNDONE');
+    assert.equal((await view()).recent.some((item) => item.documentId === bt2.id), false, 'an undone move is no longer listed');
+    assert.ok(await db.documentEmbedding.count({ where: { documentId: bt2.id } }), 'documents carry a vector');
   });
 
   test('listing is per user, newest first, with cursor pagination', async () => {

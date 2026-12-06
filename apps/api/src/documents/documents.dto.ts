@@ -16,6 +16,11 @@ export class UploadDocumentDto {
   @IsUUID(undefined, { message: 'Thư mục không hợp lệ.' })
   folderId?: string;
 
+  @ApiPropertyOptional({ enum: ['true', 'false'], description: 'true = để DocFlow tự xếp tài liệu vào thư mục phù hợp sau khi đọc xong. Không dùng cùng folderId.' })
+  @IsOptional()
+  @IsIn(['true', 'false'], { message: 'Lựa chọn tự phân loại không hợp lệ.' })
+  autoOrganize?: 'true' | 'false';
+
   @ApiPropertyOptional({ enum: ['new', 'supplement'], description: 'Lựa chọn khi tệp trùng nội dung với tài liệu đã có: new = tải thành tài liệu mới; supplement = bổ sung bản gốc cho targetId. Bỏ trống = server tự xử lý hoặc báo trùng.' })
   @IsOptional()
   @IsIn(['new', 'supplement'], { message: 'Lựa chọn khi trùng không hợp lệ.' })

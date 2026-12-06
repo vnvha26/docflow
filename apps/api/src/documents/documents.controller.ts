@@ -30,6 +30,7 @@ const summarySchema = {
   properties: {
     id: { type: 'string', format: 'uuid' }, title: { type: 'string' }, createdAt: { type: 'string', format: 'date-time' },
     typeCode: { type: 'string', nullable: true }, folderId: { type: 'string', format: 'uuid', nullable: true },
+    organizing: { type: 'boolean', description: 'Đang chờ DocFlow tự xếp vào thư mục.' },
     status: { type: 'string', enum: ['PENDING', 'PROCESSING', 'SUCCEEDED', 'FAILED', 'UNSUPPORTED'] },
     file: { type: 'object', properties: { name: { type: 'string' }, mimeType: { type: 'string' }, byteSize: { type: 'integer' } } },
     originalAvailable: { type: 'boolean' }, originalDeleting: { type: 'boolean' },
@@ -114,7 +115,7 @@ export class DocumentsController {
     @Res({ passthrough: true }) response: Response,
   ): Promise<UploadResult> {
     const result = await this.documents.upload(request.auth!.user.id, file, body.title, body.folderId ?? null,
-      body.onDuplicate ? { mode: body.onDuplicate, targetId: body.targetId } : undefined);
+      body.onDuplicate ? { mode: body.onDuplicate, targetId: body.targetId } : undefined, body.autoOrganize === 'true');
     response.status(result.duplicate ? 200 : 201);
     return result;
   }

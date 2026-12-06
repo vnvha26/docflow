@@ -12,6 +12,7 @@ import { ClaimedJob, JobQueue } from '../jobs/job-queue.service';
 import { DocumentUnavailableError, RetentionService } from '../retention/retention.service';
 import { ObjectStorage } from '../storage/object-storage';
 import { readOriginal } from '../storage/read-original';
+import { queueEmbed } from '../organize/embed.service';
 import {
   cleanOutput, cleanPhoto, joinChunks, MERGE_INSTRUCTIONS, mergeInput, partInstructions, PHOTO_INSTRUCTIONS, PHOTO_MAX_BYTES,
   PHOTO_DETAILS_SCHEMA, PHOTO_PROMPT_VERSION, PHOTO_SCHEMA, PHOTO_TEXT_LIMIT, PhotoDetails, PhotoOutput, splitText, SUMMARY_INSTRUCTIONS, SUMMARY_MAX_PARTS,
@@ -146,6 +147,7 @@ export class SummaryService {
         where: { versionId: version.id }, create: { userId, documentId, versionId: version.id, ...data }, update: data,
       });
       await this.jobs.cancel(transaction, { userId, kinds: ['SUMMARIZE'], documentId });
+      await queueEmbed(transaction, this.jobs, { userId, documentId, versionId: version.id }, `embed:${version.id}:${randomUUID()}`);
     });
     return this.get(userId, documentId);
   }
@@ -260,6 +262,7 @@ export class SummaryService {
       const saved = await transaction.summary.updateMany({
         where: { versionId: target.versionId, documentId: target.documentId, userId: target.userId, status: 'PENDING' }, data,
       });
+      if (saved.count) await queueEmbed(transaction, this.jobs, target, `embed:${target.versionId}:${randomUUID()}`);
       if (saved.count) this.logger.log(`Tóm tắt version ${target.versionId}: ${data.status}${data.errorCode ? ` (${String(data.errorCode)})` : ''}.`);
     });
   }

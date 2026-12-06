@@ -63,6 +63,27 @@ export interface ApiConfig {
   worker: WorkerConfig;
   ai: AiConfig;
   ocr: OcrConfig;
+  organize: OrganizeConfig;
+}
+
+export interface OrganizeConfig { matchMin: number; autoMin: number; clusterMin: number; shortlist: number; waitSeconds: number }
+
+function ratio(value: string | undefined, fallback: number, name: string): number {
+  const parsed = Number(value?.trim() || fallback);
+  if (!Number.isFinite(parsed) || parsed < 0 || parsed > 1) throw new Error(`${name} phải là số từ 0 đến 1.`);
+  return parsed;
+}
+
+export function readOrganizeConfig(env: NodeJS.ProcessEnv): OrganizeConfig {
+  const shortlist = Number(env.ORGANIZE_SHORTLIST?.trim() || 5);
+  if (!Number.isInteger(shortlist) || shortlist < 1 || shortlist > 10) throw new Error('ORGANIZE_SHORTLIST phải là số nguyên từ 1 đến 10.');
+  return {
+    matchMin: ratio(env.ORGANIZE_MATCH_MIN, 0.45, 'ORGANIZE_MATCH_MIN'),
+    autoMin: ratio(env.ORGANIZE_AUTO_MIN, 0.6, 'ORGANIZE_AUTO_MIN'),
+    clusterMin: ratio(env.ORGANIZE_CLUSTER_MIN, 0.5, 'ORGANIZE_CLUSTER_MIN'),
+    shortlist,
+    waitSeconds: positiveNumber(env.ORGANIZE_WAIT_SECONDS, 120, 'ORGANIZE_WAIT_SECONDS'),
+  };
 }
 
 const KEK_ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
@@ -208,6 +229,7 @@ export function readConfig(env: NodeJS.ProcessEnv): ApiConfig {
     worker,
     ai: readAiConfig(env),
     ocr: readOcrConfig(env),
+    organize: readOrganizeConfig(env),
   };
 }
 

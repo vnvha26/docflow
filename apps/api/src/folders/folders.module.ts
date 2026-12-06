@@ -8,5 +8,6 @@ import { FoldersService } from './folders.service';
   imports: [AuthModule, RetentionModule],
   controllers: [FoldersController],
   providers: [FoldersService],
+  exports: [FoldersService],
 })
 export class FoldersModule {}

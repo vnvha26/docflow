@@ -67,6 +67,10 @@ export class AiGateway {
     return this.config.model;
   }
 
+  get embedModel(): string | null {
+    return this.config.embedModel ?? null;
+  }
+
   get maxInputChars(): number {
     return this.config.maxInputChars;
   }

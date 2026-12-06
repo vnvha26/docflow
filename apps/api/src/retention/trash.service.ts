@@ -270,6 +270,8 @@ export class TrashService {
     await this.jobs.cancel(transaction, { userId, kinds: DOCUMENT_JOBS, documentIds });
     await transaction.documentChunk.deleteMany({ where: { userId, documentId: { in: documentIds } } });
     await transaction.summary.deleteMany({ where: { userId, documentId: { in: documentIds } } });
+    await transaction.documentEmbedding.deleteMany({ where: { userId, documentId: { in: documentIds } } });
+    await transaction.folderSuggestion.deleteMany({ where: { userId, documentId: { in: documentIds } } });
     await transaction.extractedMetadata.updateMany({
       where: { userId, documentId: { in: documentIds } },
       data: { fields: {}, evidence: {}, summary: null, confirmedFields: Prisma.DbNull, revision: { increment: 1 } },

@@ -57,14 +57,18 @@ export class FoldersService {
     const parentId = input.parentId ?? null;
     return this.prisma.$transaction(async (transaction) => {
       await lockUserFiles(transaction, userId);
-      const nodes = await this.nodes(transaction, userId);
-      if (parentId && !nodes.some((node) => node.id === parentId)) throw fieldError('parentId', 'Không tìm thấy thư mục cha.', HttpStatus.NOT_FOUND);
-      if (depthOf(nodes, parentId) + 1 > MAX_FOLDER_DEPTH) throw fieldError('parentId', TOO_DEEP);
-      if (nodes.length >= MAX_FOLDERS) throw fieldError('name', `Mỗi tài khoản có tối đa ${MAX_FOLDERS} thư mục.`);
-      const free = await freeFolderName(transaction, userId, parentId, wanted);
-      const row = await transaction.folder.create({ data: { userId, parentId, name: free.name, purpose }, select: FOLDER_SELECT });
-      return { folder: toSummary(row), renamed: free.renamed };
+      return this.createIn(transaction, userId, wanted, purpose, parentId);
     });
+  }
+
+  async createIn(transaction: Prisma.TransactionClient, userId: string, wanted: string, purpose: string | null, parentId: string | null): Promise<FolderResult> {
+    const nodes = await this.nodes(transaction, userId);
+    if (parentId && !nodes.some((node) => node.id === parentId)) throw fieldError('parentId', 'Không tìm thấy thư mục cha.', HttpStatus.NOT_FOUND);
+    if (depthOf(nodes, parentId) + 1 > MAX_FOLDER_DEPTH) throw fieldError('parentId', TOO_DEEP);
+    if (nodes.length >= MAX_FOLDERS) throw fieldError('name', `Mỗi tài khoản có tối đa ${MAX_FOLDERS} thư mục.`);
+    const free = await freeFolderName(transaction, userId, parentId, wanted);
+    const row = await transaction.folder.create({ data: { userId, parentId, name: free.name, purpose }, select: FOLDER_SELECT });
+    return { folder: toSummary(row), renamed: free.renamed };
   }
 
   async update(userId: string, folderId: string, input: UpdateFolderDto): Promise<FolderResult> {

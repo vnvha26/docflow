@@ -6,6 +6,7 @@ import { test, before, after, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdir, readFile } from 'node:fs/promises';
 import { PGlite } from '@electric-sql/pglite';
+import { vector } from '@electric-sql/pglite/vector';
 
 const MIGRATIONS = new URL('../apps/api/prisma/migrations/', import.meta.url);
 const hex = (c) => c.repeat(64);
@@ -14,10 +15,10 @@ const hex = (c) => c.repeat(64);
 let db;
 
 before(async () => {
-  db = new PGlite();
+  db = new PGlite({ extensions: { vector } });
   const dirs = (await readdir(MIGRATIONS, { withFileTypes: true }))
     .filter((d) => d.isDirectory()).map((d) => d.name).sort();
-  assert.equal(dirs.length, 16);
+  assert.equal(dirs.length, 17);
   for (const dir of dirs) await db.exec(await readFile(new URL(`${dir}/migration.sql`, MIGRATIONS), 'utf8'));
   await db.exec(`INSERT INTO "DocumentType" ("code","name","pathTemplate","fieldSchema")
                  VALUES ('RENTAL_CONTRACT','Hợp đồng thuê nhà','Hợp đồng/Thuê nhà/{year}','{"type":"object"}')`);
@@ -77,7 +78,7 @@ async function seedUser(tag) {
 
 test('migrations create the 20 CP1 tables including email challenges and folders', async () => {
   const { count } = await one(`SELECT count(*)::int AS count FROM information_schema.tables WHERE table_schema = 'public'`);
-  assert.equal(count, 22);
+  assert.equal(count, 25);
 });
 
 test('storage levels are gone: accounts and documents have no privacy level, and the enum no longer exists', async () => {
@@ -534,4 +535,55 @@ test('summaries: one per version, same owner and document, the status matches wh
   await db.query(insert, row({ user: b.user, doc: b.doc, version: b.version, status: 'FAILED', text: null, keyPoints: '[]', errorCode: 'NO_TEXT', modelId: null, promptVersion: null }));
   await db.query(`DELETE FROM "User" WHERE "id" = $1`, [a.user]);
   assert.equal((await one(`SELECT count(*)::int AS n FROM "Summary"`)).n, 1, 'a summary goes with its owner; others stay');
+});
+
+test('organize: one embedding per version with a real hash, kept with its owner, and the vector type is available', async () => {
+  const a = await seedUser('a');
+  const b = await seedUser('b');
+  const insert = `INSERT INTO "DocumentEmbedding" ("userId","documentId","versionId","model","inputHash","embedding") VALUES ($1,$2,$3,'m',$4,$5)`;
+  await rejects(insert, [b.user, b.doc, b.version, 'xyz', '[0,1,0]'], 'DocumentEmbedding_input_hash_check');
+  await rejects(insert, [a.user, b.doc, b.version, hex('c'), '[0,1,0]'], 'DocumentEmbedding_documentId_userId_fkey');
+  await rejects(insert, [b.user, b.doc, a.version, hex('c'), '[0,1,0]'], 'DocumentEmbedding_versionId_documentId_fkey');
+  await db.query(insert, [a.user, a.doc, a.version, hex('a'), '[1,0,0]']);
+  await rejects(insert, [a.user, a.doc, a.version, hex('b'), '[0,1,0]'], 'DocumentEmbedding_versionId_key');
+  const { similarity } = await one(`SELECT 1 - ("embedding" <=> '[1,0,0]') AS similarity FROM "DocumentEmbedding"`);
+  assert.equal(Number(similarity), 1);
+  const folder = await id(`INSERT INTO "Folder" ("userId","name") VALUES ($1,'Giải tích 2')`, [a.user]);
+  const folderInsert = `INSERT INTO "FolderEmbedding" ("folderId","userId","model","inputHash","embedding") VALUES ($1,$2,'m',$3,'[1,0,0]')`;
+  await rejects(folderInsert, [folder, b.user, hex('b')], 'FolderEmbedding_folderId_userId_fkey');
+  await db.query(folderInsert, [folder, a.user, hex('a')]);
+  await db.query(`UPDATE "Document" SET "organizeRequestedAt" = now() WHERE "id" = $1`, [a.doc]);
+  await db.query(`DELETE FROM "User" WHERE "id" = $1`, [a.user]);
+  assert.equal((await one(`SELECT count(*)::int AS n FROM "DocumentEmbedding"`)).n + (await one(`SELECT count(*)::int AS n FROM "FolderEmbedding"`)).n, 0);
+});
+
+test('organize: a suggestion points at one target, auto moves are recorded, and a document has at most one open suggestion', async () => {
+  const a = await seedUser('a');
+  const b = await seedUser('b');
+  const folder = await id(`INSERT INTO "Folder" ("userId","name") VALUES ($1,'Giải tích 2')`, [a.user]);
+  const other = await id(`INSERT INTO "Folder" ("userId","name") VALUES ($1,'Khác')`, [b.user]);
+  const insert = `INSERT INTO "FolderSuggestion" ("userId","documentId","folderId","newFolderName","newParentId","groupKey","score","mode","status","appliedAt")
+                  VALUES ($1,$2,$3,$4,$5,'g1',$6,$7,$8,$9)`;
+  const row = (patch = {}) => {
+    const r = { user: a.user, doc: a.doc, folder, name: null, parent: null, score: 0.8, mode: 'REVIEW', status: 'PENDING', appliedAt: null, ...patch };
+    return [r.user, r.doc, r.folder, r.name, r.parent, r.score, r.mode, r.status, r.appliedAt];
+  };
+  await rejects(insert, row({ folder: null }), 'FolderSuggestion_target_check');
+  await rejects(insert, row({ name: 'Mới' }), 'FolderSuggestion_target_check');
+  await rejects(insert, row({ parent: folder }), 'FolderSuggestion_parent_check');
+  await rejects(insert, row({ folder: null, name: '  ' }), 'FolderSuggestion_name_check');
+  await rejects(insert, row({ score: 1.5 }), 'FolderSuggestion_score_check');
+  await rejects(insert, row({ mode: 'AUTO', status: 'AUTO_APPLIED' }), 'FolderSuggestion_applied_check');
+  await rejects(insert, row({ mode: 'REVIEW', status: 'AUTO_APPLIED', appliedAt: '2026-12-02T00:00:00Z' }), 'FolderSuggestion_auto_check');
+  await rejects(insert, row({ mode: 'AUTO', folder: null, name: 'Mới' }), 'FolderSuggestion_auto_check');
+  await rejects(insert, row({ folder: other }), 'FolderSuggestion_folderId_userId_fkey');
+  await rejects(insert, row({ user: b.user }), 'FolderSuggestion_documentId_userId_fkey');
+  await db.query(insert, row());
+  await rejects(insert, row(), 'FolderSuggestion_open_key');
+  await db.query(insert, row({ status: 'REJECTED' }));
+  await db.query(insert, row({ mode: 'AUTO', status: 'AUTO_APPLIED', appliedAt: '2026-12-02T00:00:00Z' }).map((v, i) => (i === 7 ? 'AUTO_APPLIED' : v)));
+  await db.query(insert, row({ folder: null, name: 'Chuyến đi Đà Lạt', parent: folder, status: 'STALE' }));
+  await db.query(`DELETE FROM "Folder" WHERE "id" = $1`, [folder]).catch(() => undefined);
+  await db.query(`DELETE FROM "User" WHERE "id" = $1`, [a.user]);
+  assert.equal((await one(`SELECT count(*)::int AS n FROM "FolderSuggestion"`)).n, 0, 'suggestions go with their owner');
 });

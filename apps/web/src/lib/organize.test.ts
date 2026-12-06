@@ -1,0 +1,60 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { confirmPayload, movesNotice, newMoves, reviewRows, suggestionLabel, undoNotice } from './organize.ts';
+import type { OrganizeView, RecentMove, ReviewGroup } from './organize.ts';
+
+const move = (id: string, folderPath: string): RecentMove => ({
+  suggestionId: id, documentId: `doc-${id}`, title: `Tệp ${id}`, folderId: `f-${folderPath}`, folderPath, reason: null, appliedAt: '2026-12-02T10:00:00.000Z',
+});
+const item = (id: string) => ({ suggestionId: id, documentId: `d-${id}`, title: `${id}.pdf`, reason: `vì ${id}`, score: 0.8 });
+const existing: ReviewGroup = {
+  key: 'folder:f1', kind: 'EXISTING', groupKey: null, folderId: 'f1', folderPath: 'Học kỳ 5 / Giải tích 2', name: null, parentId: null, parentPath: null,
+  items: [item('a')],
+};
+const fresh: ReviewGroup = {
+  key: 'new:g1', kind: 'NEW', groupKey: 'g1', folderId: null, folderPath: null, name: 'Chuyến đi Đà Lạt', parentId: 'p1', parentPath: 'Ảnh',
+  items: [item('b'), item('c')],
+};
+const view: OrganizeView = { waiting: 0, review: [existing, fresh], recent: [] };
+
+test('new automatic moves: only those not seen before, and none on the first load', () => {
+  assert.deepEqual(newMoves(null, [move('a', 'Giải tích 2')]), [], 'moves made before the page opened are not announced');
+  assert.deepEqual(newMoves([move('a', 'X')], [move('a', 'X'), move('b', 'Y')]).map((entry) => entry.suggestionId), ['b']);
+  assert.deepEqual(newMoves([move('a', 'X')], []), []);
+});
+
+test('the notice groups moves by folder', () => {
+  assert.equal(movesNotice([move('a', 'Giải tích 2'), move('b', 'Giải tích 2'), move('c', 'Ảnh / Đà Lạt')]),
+    'Đã tự chuyển 2 tệp vào “Giải tích 2”, 1 tệp vào “Ảnh / Đà Lạt”.');
+  assert.equal(movesNotice([move('a', 'Hóa đơn')]), 'Đã tự chuyển “Tệp a” vào “Hóa đơn”.');
+});
+
+test('review rows: one row per file with where it would go', () => {
+  const rows = reviewRows(view);
+  assert.deepEqual(rows.map((row) => [row.suggestionId, row.title, row.reason]), [['a', 'a.pdf', 'vì a'], ['b', 'b.pdf', 'vì b'], ['c', 'c.pdf', 'vì c']]);
+  assert.equal(suggestionLabel(rows[0], {}), 'Học kỳ 5 / Giải tích 2');
+  assert.equal(suggestionLabel(rows[1], {}), 'Ảnh / Chuyến đi Đà Lạt (thư mục mới)');
+  assert.equal(suggestionLabel(rows[2], { g1: 'Đà Lạt 2026' }), 'Ảnh / Đà Lạt 2026 (thư mục mới)', 'a renamed new folder shows its new name');
+  assert.deepEqual(reviewRows(null), []);
+});
+
+test('confirm payload: each file follows the suggestion, goes to a chosen folder, or stays; renamed new folders are sent once', () => {
+  const rows = reviewRows(view);
+  const payload = confirmPayload(rows, { a: 'folder:f9', c: 'skip' }, { g1: '  Đà Lạt 2026 ' });
+  assert.deepEqual(payload, {
+    items: [
+      { suggestionId: 'a', action: 'folder', folderId: 'f9' },
+      { suggestionId: 'b', action: 'suggested' },
+      { suggestionId: 'c', action: 'skip' },
+    ],
+    newFolders: [{ groupKey: 'g1', name: 'Đà Lạt 2026', parentId: 'p1' }],
+  });
+  assert.deepEqual(confirmPayload(rows, {}, {}).newFolders, [], 'an untouched name is not sent');
+  assert.deepEqual(confirmPayload(rows, { b: 'skip', c: 'skip' }, { g1: 'X' }).newFolders, [], 'no file goes to the new folder: nothing to rename');
+});
+
+test('undo messages', () => {
+  assert.equal(undoNotice({ undone: 2, skipped: 0 }), 'Đã đưa 2 tệp về “Chưa phân loại”.');
+  assert.equal(undoNotice({ undone: 1, skipped: 1 }), 'Đã đưa 1 tệp về “Chưa phân loại”. 1 tệp đã được bạn chuyển chỗ khác nên giữ nguyên.');
+  assert.equal(undoNotice({ undone: 0, skipped: 1 }), 'Tệp đã được bạn chuyển chỗ khác nên giữ nguyên.');
+});
