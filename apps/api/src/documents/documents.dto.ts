@@ -86,6 +86,11 @@ export class ListDocumentsQuery {
   @Matches(/^[A-Z][A-Z0-9_]{1,63}$/, { message: 'Loại tài liệu không hợp lệ.' })
   docType?: string;
 
+  @ApiPropertyOptional({ enum: ['pending'], description: 'pending: chỉ tài liệu có thông tin AI trích xuất đang chờ duyệt.' })
+  @IsOptional()
+  @IsIn(['pending'], { message: 'Bộ lọc duyệt không hợp lệ.' })
+  review?: 'pending';
+
   @ApiPropertyOptional({ description: 'UUID thư mục, hoặc "none" cho tài liệu chưa phân loại. Bỏ trống = mọi thư mục.' })
   @IsOptional()
   @Matches(/^(none|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i, { message: 'Thư mục không hợp lệ.' })

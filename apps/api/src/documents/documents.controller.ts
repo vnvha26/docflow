@@ -36,6 +36,8 @@ const summarySchema = {
     originalAvailable: { type: 'boolean' }, originalDeleting: { type: 'boolean' },
     updatedAt: { type: 'string', format: 'date-time' }, pageCount: { type: 'integer', nullable: true },
     summaryStatus: { type: 'string', enum: ['PENDING', 'READY', 'FAILED'], nullable: true }, originalInTrash: { type: 'boolean' },
+    extractionStatus: { type: 'string', enum: ['PENDING', 'CONFIRMED'], nullable: true, description: 'Thông tin trích xuất đang chờ duyệt hay đã xác nhận.' },
+    extractedHeadline: { type: 'string', nullable: true, description: 'Tóm lược ngắn, ví dụ "523.000 ₫ · Hạn 15/11/2026".' },
   },
 };
 
@@ -132,7 +134,7 @@ export class DocumentsController {
   @ApiOperation({ summary: 'Danh sách tài liệu của người dùng hiện tại, mới nhất trước (phân trang bằng cursor).' })
   @ApiOkResponse({ schema: { type: 'object', properties: { items: { type: 'array', items: summarySchema }, nextCursor: { type: 'string', nullable: true } } } })
   list(@Req() request: AuthRequest, @Query() query: ListDocumentsQuery): Promise<{ items: DocumentSummary[]; nextCursor: string | null }> {
-    return this.documents.list(request.auth!.user.id, query.cursor, query.limit, { type: query.type, docType: query.docType, folder: query.folder?.toLowerCase(), sort: query.sort });
+    return this.documents.list(request.auth!.user.id, query.cursor, query.limit, { type: query.type, docType: query.docType, review: query.review, folder: query.folder?.toLowerCase(), sort: query.sort });
   }
 
   @Get('usage')

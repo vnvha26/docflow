@@ -18,7 +18,7 @@ before(async () => {
   db = new PGlite({ extensions: { vector } });
   const dirs = (await readdir(MIGRATIONS, { withFileTypes: true }))
     .filter((d) => d.isDirectory()).map((d) => d.name).sort();
-  assert.equal(dirs.length, 18);
+  assert.equal(dirs.length, 19);
   for (const dir of dirs) await db.exec(await readFile(new URL(`${dir}/migration.sql`, MIGRATIONS), 'utf8'));
   await db.exec(`INSERT INTO "DocumentType" ("code","name","pathTemplate","fieldSchema")
                  VALUES ('RENTAL_CONTRACT','Hợp đồng thuê nhà','Hợp đồng/Thuê nhà/{year}','{"type":"object"}')`);
@@ -630,4 +630,84 @@ test('extracted metadata: confidence is a ratio, CONFIRMED carries its date and 
   await rejects(`UPDATE "ExtractedMetadata" SET "status" = 'SUPERSEDED' WHERE "id" = $1`, [a.meta], 'ExtractedMetadata_confirmed_check');
   await db.query(`UPDATE "ExtractedMetadata" SET "status" = 'SUPERSEDED', "confirmedAt" = NULL, "confirmedFields" = NULL WHERE "id" = $1`, [a.meta]);
   await db.query(insert, row({ status: 'CONFIRMED', confirmedAt: new Date(), confirmedFields: '{"monthlyRent":8000000}' }));
+});
+
+test('obligations: stable lower-case source keys, a title, ordered dates and a bounded notice period', async () => {
+  const a = await seedUser('a');
+  const insert = `INSERT INTO "Obligation" ("userId","documentId","versionId","metadataId","sourceKey","title","startDate","endDate","noticePeriodDays","revision")
+                  VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`;
+  const row = (patch = {}) => {
+    const value = { sourceKey: 'rent.contract_end', title: 'Hết hạn hợp đồng', startDate: '2026-01-01', endDate: '2027-01-01', notice: 30, revision: 1, ...patch };
+    return [a.user, a.doc, a.version, a.meta, value.sourceKey, value.title, value.startDate, value.endDate, value.notice, value.revision];
+  };
+  await rejects(insert, row({ sourceKey: 'Rent.End' }), 'Obligation_sourceKey_check');
+  await rejects(insert, row({ title: '   ' }), 'Obligation_title_check');
+  await rejects(insert, row({ endDate: '2025-12-31' }), 'Obligation_dates_check');
+  await rejects(insert, row({ notice: 4000 }), 'Obligation_noticePeriodDays_check');
+  await rejects(insert, row({ revision: 0 }), 'Obligation_revision_check');
+  await db.query(insert, row({ startDate: null, notice: null }));
+});
+
+test('actions: amount and currency go together, recurrence is a small RRULE subset, dates are ordered, leads are bounded', async () => {
+  const a = await seedUser('a');
+  const insert = `INSERT INTO "Action" ("userId","obligationId","kind","title","amount","currency","recurrence","anchorDate","untilDate","timezone","leadMinutes")
+                  VALUES ($1,$2,'PAYMENT',$3,$4,$5,$6,$7,$8,$9,$10)`;
+  const row = (patch = {}) => {
+    const value = {
+      title: 'Đóng tiền thuê', amount: 8000000, currency: 'VND', recurrence: 'FREQ=MONTHLY;INTERVAL=1;BYMONTHDAY=31', anchor: '2026-01-31',
+      until: '2027-01-31', timezone: 'Asia/Ho_Chi_Minh', leads: [10080, 4320, 0], ...patch,
+    };
+    return [a.user, a.obligation, value.title, value.amount, value.currency, value.recurrence, value.anchor, value.until, value.timezone, value.leads];
+  };
+  await rejects(insert, row({ currency: null }), 'Action_money_check');
+  await rejects(insert, row({ amount: null }), 'Action_money_check');
+  await rejects(insert, row({ amount: -1 }), 'Action_money_check');
+  await rejects(insert, row({ currency: 'vnd' }), 'Action_money_check');
+  await rejects(insert, row({ recurrence: 'FREQ=DAILY;INTERVAL=1' }), 'Action_recurrence_check');
+  await rejects(insert, row({ recurrence: 'FREQ=MONTHLY;INTERVAL=1;BYMONTHDAY=32' }), 'Action_recurrence_check');
+  await rejects(insert, row({ anchor: null }), 'Action_schedule_check');
+  await rejects(insert, row({ until: '2025-01-01' }), 'Action_schedule_check');
+  await rejects(insert, row({ timezone: '../etc' }), 'Action_timezone_format_check');
+  await rejects(insert, row({ leads: [-1] }), 'Action_leadMinutes_check');
+  await rejects(insert, row({ leads: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] }), 'Action_leadMinutes_check');
+  await rejects(insert, row({ title: '' }), 'Action_title_check');
+  await db.query(insert, row());
+  await db.query(insert, row({ amount: null, currency: null, recurrence: null, until: null, leads: [] }));
+  await db.query(insert, row({ recurrence: 'FREQ=YEARLY;INTERVAL=1' }));
+});
+
+test('events: exactly one of dueDate/dueAt, DONE carries completedAt, keys are safe', async () => {
+  const a = await seedUser('a');
+  const insert = `INSERT INTO "Event" ("userId","actionId","occurrenceKey","dueDate","dueAt","status","completedAt") VALUES ($1,$2,$3,$4,$5,$6,$7)`;
+  const row = (patch = {}) => {
+    const value = { key: '2026-12-05', dueDate: '2026-12-05', dueAt: null, status: 'UPCOMING', completedAt: null, ...patch };
+    return [a.user, a.action, value.key, value.dueDate, value.dueAt, value.status, value.completedAt];
+  };
+  await rejects(insert, row({ dueDate: null }), 'Event_due_check');
+  await rejects(insert, row({ dueAt: new Date() }), 'Event_due_check');
+  await rejects(insert, row({ status: 'DONE' }), 'Event_completed_check');
+  await rejects(insert, row({ completedAt: new Date() }), 'Event_completed_check');
+  await rejects(insert, row({ key: ' x' }), 'Event_occurrenceKey_check');
+  await db.query(insert, row());
+  await db.query(insert, row({ key: '2027-01-05', dueDate: '2027-01-05', status: 'DONE', completedAt: new Date() }));
+});
+
+test('reminders: bounded lead and counters, a lease has owner and expiry together, SENT carries sentAt', async () => {
+  const a = await seedUser('a');
+  const insert = `INSERT INTO "Reminder" ("userId","eventId","integrationId","leadMinutes","scheduledAt","status","attempts","deliveryGeneration","leaseOwner","leaseUntil","sentAt")
+                  VALUES ($1,$2,$3,$4,now(),$5,$6,$7,$8,$9,$10)`;
+  const row = (patch = {}) => {
+    const value = { lead: 4320, status: 'PENDING', attempts: 0, generation: 1, owner: null, until: null, sentAt: null, ...patch };
+    return [a.user, a.event, a.integration, value.lead, value.status, value.attempts, value.generation, value.owner, value.until, value.sentAt];
+  };
+  await rejects(insert, row({ lead: -1 }), 'Reminder_leadMinutes_check');
+  await rejects(insert, row({ attempts: -1 }), 'Reminder_counters_check');
+  await rejects(insert, row({ generation: 0 }), 'Reminder_counters_check');
+  await rejects(insert, row({ owner: 'worker-1' }), 'Reminder_lease_check');
+  await rejects(insert, row({ status: 'SENT' }), 'Reminder_sent_check');
+  await rejects(insert, row({ sentAt: new Date() }), 'Reminder_sent_check');
+  await db.query(insert, row({ owner: 'worker-1', until: new Date() }));
+  await db.query(insert, row({ lead: 0, status: 'SENT', sentAt: new Date() }));
+  const { count } = await one(`SELECT count(*)::int AS count FROM pg_indexes WHERE indexname = 'Reminder_due_idx'`);
+  assert.equal(count, 1);
 });

@@ -1,5 +1,6 @@
 import { Inject, Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service';
+import { RULE_KEYS } from '../obligations/obligation-rules';
 import { DOCUMENT_TYPES, FieldDescriptor, FieldSchema } from './document-types';
 
 export interface DocumentTypeView {
@@ -30,16 +31,18 @@ export class DocumentTypesService implements OnModuleInit {
 
   async seed(): Promise<void> {
     for (const type of DOCUMENT_TYPES) {
+      const rules = JSON.stringify((RULE_KEYS[type.code] ?? []).map((key) => ({ key })));
       await this.prisma.$executeRaw`
-        INSERT INTO "DocumentType" ("code", "name", "pathTemplate", "fieldSchema", "schemaVersion", "sortOrder", "isActive", "updatedAt")
-        VALUES (${type.code}, ${type.name}, ${type.pathTemplate}, ${JSON.stringify(type.fieldSchema)}::jsonb, ${type.schemaVersion}, ${type.sortOrder}, true, now())
+        INSERT INTO "DocumentType" ("code", "name", "pathTemplate", "fieldSchema", "obligationRules", "schemaVersion", "sortOrder", "isActive", "updatedAt")
+        VALUES (${type.code}, ${type.name}, ${type.pathTemplate}, ${JSON.stringify(type.fieldSchema)}::jsonb, ${rules}::jsonb, ${type.schemaVersion}, ${type.sortOrder}, true, now())
         ON CONFLICT ("code") DO UPDATE SET
-          "name" = EXCLUDED."name", "pathTemplate" = EXCLUDED."pathTemplate", "fieldSchema" = EXCLUDED."fieldSchema",
+          "name" = EXCLUDED."name", "pathTemplate" = EXCLUDED."pathTemplate", "fieldSchema" = EXCLUDED."fieldSchema", "obligationRules" = EXCLUDED."obligationRules",
           "schemaVersion" = EXCLUDED."schemaVersion", "sortOrder" = EXCLUDED."sortOrder", "isActive" = true, "updatedAt" = now()
         WHERE "DocumentType"."schemaVersion" < EXCLUDED."schemaVersion"
           OR "DocumentType"."name" IS DISTINCT FROM EXCLUDED."name"
           OR "DocumentType"."pathTemplate" IS DISTINCT FROM EXCLUDED."pathTemplate"
           OR "DocumentType"."fieldSchema" IS DISTINCT FROM EXCLUDED."fieldSchema"
+          OR "DocumentType"."obligationRules" IS DISTINCT FROM EXCLUDED."obligationRules"
           OR "DocumentType"."sortOrder" IS DISTINCT FROM EXCLUDED."sortOrder"
           OR NOT "DocumentType"."isActive"`;
     }

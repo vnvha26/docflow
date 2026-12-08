@@ -3,7 +3,7 @@ import { FieldDescriptor } from '../document-types/document-types';
 
 export type FieldValue = string | number | null;
 export const QUOTE_MAX_CHARS = 280;
-const MONEY_MAX = 1e15;
+const MONEY_MAX = 1e13;
 
 export interface NormalizedField { value: FieldValue; warning?: string }
 

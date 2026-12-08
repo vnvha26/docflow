@@ -164,7 +164,14 @@ async function startFakeAi() {
             billingPeriod: pick('10/2026', 'tháng 10/2026'), issueDate: none, dueDate: pick('2026-11-15', 'Hạn thanh toán: 15/11/2026'),
             totalAmount: pick(523000, 'tổng tiền thanh toán:  523.000 VNĐ'), currency: none, paymentStatus: none,
           } }
-          : { confidence: 0.1, fields: {} };
+          : system.includes('Hợp đồng thuê nhà')
+            ? { confidence: 0.9, fields: {
+              landlordName: pick('Bà Lan', 'Bên cho thuê: Bà Lan'), tenantName: none, propertyAddress: none,
+              startDate: pick('2026-01-15', 'từ 15/01/2026'), endDate: pick('2027-01-14', 'đến 14/01/2027'),
+              monthlyRent: pick(8000000, 'Giá thuê: 8.000.000 đồng/tháng'), depositAmount: none, currency: none,
+              paymentDayOfMonth: pick(5, 'ngày 5 hằng tháng'), paymentCycleMonths: none, noticePeriodDays: pick(30, 'báo trước 30 ngày'),
+            } }
+            : { confidence: 0.1, fields: {} };
         response.writeHead(200, { 'content-type': 'application/json' });
         response.end(JSON.stringify({ model: 'fake-ai', choices: [{ message: { role: 'assistant', content: JSON.stringify(answer) }, finish_reason: 'stop' }], usage: {} }));
         return;
@@ -172,6 +179,8 @@ async function startFakeAi() {
       if (system.includes('Xác định loại nghiệp vụ')) {
         const answer = user.includes('HÓA ĐƠN TIỀN ĐIỆN C')
           ? { typeCode: 'UTILITY_BILL', confidence: 0.93, reason: 'Hóa đơn tiền điện có hạn thanh toán.' }
+          : user.includes('HỢP ĐỒNG THUÊ NHÀ C5')
+            ? { typeCode: 'RENTAL_CONTRACT', confidence: 0.9, reason: 'Hợp đồng thuê nhà.' }
           : user.includes('C2-CHUA-CHAC')
             ? { typeCode: 'RENTAL_CONTRACT', confidence: 0.4, reason: 'Có thể là hợp đồng.' }
             : { typeCode: 'OTHER', confidence: 0.9, reason: 'Không phải loại nào trong danh sách.' };
@@ -1187,6 +1196,157 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
     for (const id of [bill.id, other.id]) {
       assert.equal((await request(`/api/documents/${id}`, { method: 'DELETE', token: owner.token })).status, 204);
     }
+  });
+
+  test('C5: the review queue confirms, edits and rejects in one transaction with obligations, events, reminders and an outbox row; revision guards races; other users get 404', async () => {
+    const owner = users.e;
+    const stranger = users.a;
+    const schedule = await compiled('obligations/schedule.js');
+    const channel = await db.integration.upsert({
+      where: { userId_kind: { userId: owner.id, kind: 'TELEGRAM' } }, update: { enabled: true, verifiedAt: new Date() },
+      create: { userId: owner.id, kind: 'TELEGRAM', target: '987654321', enabled: true, verifiedAt: new Date() },
+    });
+    const content = `HÓA ĐƠN TIỀN ĐIỆN C5 tháng 10/2026.\nTổng tiền thanh toán:   523.000 VNĐ.\nHạn thanh toán: 15/11/2026. ${randomUUID()}\n`;
+    const bill = (await upload(owner, { name: 'hoa_don_c5.txt', data: text(content) })).body.document;
+    const pendingOf = (documentId) => db.extractedMetadata.findFirst({ where: { documentId, status: 'PENDING' } });
+    await eventually(async () => Boolean(await pendingOf(bill.id)), 'the bill should wait for review', 20_000);
+    const pending = await pendingOf(bill.id);
+
+    const queue = await request('/api/review?limit=50', { token: owner.token });
+    assert.equal(queue.status, 200);
+    assert.equal(queue.headers.get('cache-control'), 'no-store');
+    const item = queue.body.items.find((entry) => entry.documentId === bill.id);
+    assert.deepEqual([item.metadataId, item.typeCode, item.headline, item.filled, item.total, item.ungrounded], [pending.id, 'UTILITY_BILL', '523.000 ₫ · Hạn 15/11/2026', 6, 9, 1]);
+    assert.ok(queue.body.pendingCount >= 1);
+    assert.equal((await request('/api/review/count', { token: owner.token })).body.pendingCount, queue.body.pendingCount);
+    assert.equal((await request('/api/review/count', { token: stranger.token })).body.pendingCount, 0);
+    assert.equal((await request('/api/review')).status, 401);
+    const listed = (await request('/api/documents?limit=50&review=pending', { token: owner.token })).body.items;
+    assert.ok(listed.some((entry) => entry.id === bill.id && entry.extractionStatus === 'PENDING' && entry.extractedHeadline === '523.000 ₫ · Hạn 15/11/2026'));
+
+    const detail = await request(`/api/documents/${bill.id}/extraction`, { token: owner.token });
+    assert.equal(detail.status, 200);
+    assert.deepEqual([detail.body.pending.id, detail.body.pending.revision, detail.body.confirmed, detail.body.obligations], [pending.id, '1', null, []]);
+    assert.ok(detail.body.chunks.some((chunk) => chunk.id === detail.body.pending.evidence.totalAmount.chunkId));
+    assertPrivate(detail.body);
+    for (const [path, method, body] of [
+      [`/api/documents/${bill.id}/extraction`, 'GET'],
+      [`/api/documents/${bill.id}/extraction/confirm`, 'POST', { metadataId: pending.id, expectedRevision: '1', typeCode: 'UTILITY_BILL', fields: {} }],
+      [`/api/documents/${bill.id}/extraction/reject`, 'POST', { metadataId: pending.id, expectedRevision: '1' }],
+      [`/api/documents/${bill.id}/extraction/run`, 'POST', {}],
+      [`/api/documents/${bill.id}/extraction/preview-obligations`, 'POST', { typeCode: 'UTILITY_BILL', fields: {} }],
+    ]) assert.equal((await request(path, { method, body, token: stranger.token })).status, 404, `${method} ${path} for another user`);
+
+    const fields = { ...pending.fields, dueDate: '2027-03-15', totalAmount: 600000 };
+    const preview = await request(`/api/documents/${bill.id}/extraction/preview-obligations`, { method: 'POST', token: owner.token, body: { typeCode: 'UTILITY_BILL', fields } });
+    assert.equal(preview.status, 200);
+    assert.deepEqual(preview.body.map((draft) => [draft.sourceKey, draft.title, draft.actions[0].amount, draft.actions[0].nextDates]), [['bill.payment', 'Thanh toán tiền điện (EVN Hà Nội)', 600000, ['2027-03-15']]]);
+    assert.equal(await db.obligation.count({ where: { documentId: bill.id } }), 0, 'a preview stores nothing');
+
+    const bad = await request(`/api/documents/${bill.id}/extraction/confirm`, { method: 'POST', token: owner.token, body: { metadataId: pending.id, expectedRevision: '1', typeCode: 'UTILITY_BILL', fields: { ...fields, dueDate: '2027-02-30', totalAmount: -1 } } });
+    assert.deepEqual([bad.status, Object.keys(bad.body.fieldErrors).sort()], [400, ['dueDate', 'totalAmount']]);
+    const other = await request(`/api/documents/${bill.id}/extraction/confirm`, { method: 'POST', token: owner.token, body: { metadataId: pending.id, expectedRevision: '1', typeCode: 'OTHER', fields } });
+    assert.deepEqual([other.status, Boolean(other.body.fieldErrors?.typeCode)], [400, true]);
+
+    const confirm = (body) => request(`/api/documents/${bill.id}/extraction/confirm`, { method: 'POST', token: owner.token, body });
+    const raced = await Promise.all([1, 2].map(() => confirm({ metadataId: pending.id, expectedRevision: '1', typeCode: 'UTILITY_BILL', fields })));
+    assert.deepEqual(raced.map((response) => response.status).sort(), [200, 409], 'exactly one of two tabs wins');
+    const saved = raced.find((response) => response.status === 200).body;
+    assert.deepEqual([saved.pending, saved.confirmed.id, saved.confirmed.status, saved.confirmed.confirmedFields.totalAmount], [null, pending.id, 'CONFIRMED', 600000]);
+    assert.deepEqual(saved.obligations.map((row) => [row.sourceKey, row.actions[0].kind, row.actions[0].amount, row.actions[0].currency, row.actions[0].nextDue]), [['bill.payment', 'PAYMENT', 600000, 'VND', '2027-03-15']]);
+    assert.equal((await confirm({ metadataId: pending.id, expectedRevision: '1', typeCode: 'UTILITY_BILL', fields })).status, 409, 'a stale revision is refused');
+
+    const obligation = await db.obligation.findFirstOrThrow({ where: { documentId: bill.id }, include: { actions: { include: { events: { include: { reminders: true } } } } } });
+    assert.deepEqual([obligation.status, obligation.metadataId, obligation.versionId, obligation.endDate.toISOString().slice(0, 10)], ['ACTIVE', pending.id, pending.versionId, '2027-03-15']);
+    const [action] = obligation.actions;
+    assert.deepEqual([action.kind, action.amount.toString(), action.currency, action.recurrence, action.timezone, action.leadMinutes], ['PAYMENT', '600000', 'VND', null, 'Asia/Ho_Chi_Minh', [10080, 4320, 0]]);
+    assert.deepEqual(action.events.map((event) => [event.occurrenceKey, event.status]), [['2027-03-15', 'UPCOMING']]);
+    assert.deepEqual(action.events[0].reminders.map((row) => [row.integrationId, row.leadMinutes, row.scheduledAt.toISOString(), row.status]).sort((x, y) => x[1] - y[1]), [
+      [channel.id, 0, '2027-03-15T02:00:00.000Z', 'PENDING'], [channel.id, 4320, '2027-03-12T02:00:00.000Z', 'PENDING'], [channel.id, 10080, '2027-03-08T02:00:00.000Z', 'PENDING'],
+    ]);
+    const outbox = await db.outboxEvent.findMany({ where: { aggregateId: bill.id, eventType: 'document.extraction_confirmed' } });
+    assert.equal(outbox.length, 1, 'the losing tab wrote nothing');
+    assert.deepEqual(outbox[0].payload, { metadataId: pending.id, versionId: pending.versionId, typeCode: 'UTILITY_BILL', obligationCount: 1 });
+    assert.equal((await db.document.findUniqueOrThrow({ where: { id: bill.id } })).typeCode, 'UTILITY_BILL');
+    assert.ok(!(await request('/api/review?limit=50', { token: owner.token })).body.items.some((entry) => entry.documentId === bill.id));
+    assert.equal((await request(`/api/documents/${bill.id}`, { token: owner.token })).body.extractionStatus, 'CONFIRMED');
+
+    await db.event.update({ where: { id: action.events[0].id }, data: { status: 'DONE', completedAt: new Date() } });
+    await db.reminder.updateMany({ where: { eventId: action.events[0].id }, data: { status: 'CANCELLED' } });
+    const edited = await confirm({ metadataId: pending.id, expectedRevision: saved.confirmed.revision, typeCode: 'UTILITY_BILL', fields: { ...fields, dueDate: '2027-04-10' } });
+    assert.equal(edited.status, 200);
+    const again = await db.obligation.findMany({ where: { documentId: bill.id }, include: { actions: { include: { events: { orderBy: { occurrenceKey: 'asc' }, include: { reminders: true } } } } } });
+    assert.deepEqual(again.map((row) => [row.id, row.status]), [[obligation.id, 'ACTIVE']], 're-confirming updates the obligation in place');
+    assert.deepEqual(again[0].actions.map((row) => row.id), [action.id]);
+    assert.deepEqual(again[0].actions[0].events.map((event) => [event.occurrenceKey, event.status, event.reminders.filter((row) => row.status === 'PENDING').length]), [['2027-03-15', 'DONE', 0], ['2027-04-10', 'UPCOMING', 3]], 'a finished occurrence is kept');
+    assert.equal(await db.extractedMetadata.count({ where: { documentId: bill.id, status: 'CONFIRMED' } }), 1);
+
+    const paid = await confirm({ metadataId: pending.id, expectedRevision: edited.body.confirmed.revision, typeCode: 'UTILITY_BILL', fields: { ...fields, dueDate: '2027-04-10', paymentStatus: 'PAID' } });
+    assert.deepEqual([paid.status, paid.body.obligations], [200, []]);
+    const cancelled = await db.obligation.findFirstOrThrow({ where: { id: obligation.id }, include: { actions: { include: { events: { include: { reminders: true } } } } } });
+    assert.deepEqual([cancelled.status, cancelled.actions[0].status], ['CANCELLED', 'CANCELLED']);
+    const upcoming = cancelled.actions[0].events.find((event) => event.occurrenceKey === '2027-04-10');
+    assert.deepEqual([upcoming.status, upcoming.reminders.map((row) => row.status)], ['CANCELLED', ['CANCELLED', 'CANCELLED', 'CANCELLED']]);
+    assert.equal((await request(`/api/documents/${bill.id}/extraction/run`, { method: 'POST', token: owner.token, body: {} })).status, 409, 'a confirmed document is edited, not re-run');
+
+    const lease = `HỢP ĐỒNG THUÊ NHÀ C5. Bên cho thuê: Bà Lan. Giá thuê: 8.000.000 đồng/tháng, trả ngày 5 hằng tháng.\nThời hạn từ 15/01/2026 đến 14/01/2027, báo trước 30 ngày. ${randomUUID()}\n`;
+    const rental = (await upload(owner, { name: 'hop-dong-c5.txt', data: text(lease) })).body.document;
+    await eventually(async () => Boolean(await pendingOf(rental.id)), 'the lease should wait for review', 20_000);
+    const proposal = await pendingOf(rental.id);
+    assert.equal(proposal.typeCode, 'RENTAL_CONTRACT');
+    const reject = (body) => request(`/api/documents/${rental.id}/extraction/reject`, { method: 'POST', token: owner.token, body });
+    assert.equal((await reject({ metadataId: proposal.id, expectedRevision: '2' })).status, 409);
+    const rejected = await reject({ metadataId: proposal.id, expectedRevision: '1' });
+    assert.deepEqual([rejected.status, rejected.body.pending, rejected.body.document.typeCode], [200, null, 'OTHER']);
+    assert.equal((await db.extractedMetadata.findUniqueOrThrow({ where: { id: proposal.id } })).status, 'REJECTED');
+    assert.equal((await reject({ metadataId: proposal.id, expectedRevision: '2' })).status, 409, 'a handled suggestion cannot be rejected twice');
+
+    const manualFields = { landlordName: 'Bà Lan', startDate: '2026-01-15', endDate: '2027-12-31', monthlyRent: 8000000, paymentDayOfMonth: 31, noticePeriodDays: 30 };
+    const manual = (expectedRevision) => request(`/api/documents/${rental.id}/extraction/confirm`, { method: 'POST', token: owner.token, body: { metadataId: null, expectedRevision, typeCode: 'RENTAL_CONTRACT', fields: manualFields } });
+    assert.equal((await manual('1')).status, 409, 'manual entry checks the document revision');
+    const typed = await manual(rejected.body.document.revision);
+    assert.equal(typed.status, 200);
+    assert.deepEqual([typed.body.confirmed.modelId, typed.body.document.typeCode, typed.body.obligations.map((row) => row.sourceKey)], ['manual', 'RENTAL_CONTRACT', ['rent.contract_end', 'rent.periodic_payment']]);
+    const today = schedule.todayIn('Asia/Ho_Chi_Minh', new Date());
+    const expected = schedule.occurrences({ recurrence: 'FREQ=MONTHLY;INTERVAL=1;BYMONTHDAY=31', anchorDate: '2026-01-15', untilDate: '2027-12-31' }, today, schedule.addDays(today, 90));
+    const rent = await db.action.findFirstOrThrow({ where: { obligation: { documentId: rental.id, sourceKey: 'rent.periodic_payment' } }, include: { events: { orderBy: { occurrenceKey: 'asc' }, include: { reminders: true } } } });
+    assert.equal(rent.recurrence, 'FREQ=MONTHLY;INTERVAL=1;BYMONTHDAY=31');
+    assert.deepEqual(rent.events.map((event) => event.occurrenceKey), expected);
+    assert.ok(expected.length >= 2 && expected.every((day) => day.endsWith('-31') || day.endsWith('-28') || day.endsWith('-29') || day.endsWith('-30')));
+    const now = Date.now();
+    const wanted = expected.flatMap((day) => [10080, 4320, 0].filter((lead) => schedule.reminderAt(day, lead, 'Asia/Ho_Chi_Minh').getTime() > now)).length;
+    assert.equal(rent.events.flatMap((event) => event.reminders).length, wanted);
+    assert.equal(rent.materializedUntil.toISOString().slice(0, 10), schedule.addDays(today, 90));
+    const ending = await db.action.findMany({ where: { obligation: { documentId: rental.id, sourceKey: 'rent.contract_end' } }, orderBy: { anchorDate: 'asc' } });
+    assert.deepEqual(ending.map((row) => [row.kind, row.anchorDate.toISOString().slice(0, 10)]), [['RENEWAL', '2027-12-01'], ['EXPIRY', '2027-12-31']]);
+
+    const note = (await upload(owner, { name: 'ghi-chu-c5.txt', data: text(`Ghi chú đi chợ C5. ${randomUUID()}\n`) })).body.document;
+    await eventually(async () => (await request(`/api/documents/${note.id}`, { token: owner.token })).body.typeCode === 'OTHER', 'the note should be OTHER', 20_000);
+    const badRun = await request(`/api/documents/${note.id}/extraction/run`, { method: 'POST', token: owner.token, body: { typeCode: 'OTHER' } });
+    assert.deepEqual([badRun.status, Boolean(badRun.body.fieldErrors?.typeCode)], [400, true]);
+    const run = await request(`/api/documents/${note.id}/extraction/run`, { method: 'POST', token: owner.token, body: { typeCode: 'UTILITY_BILL' } });
+    assert.deepEqual([run.status, run.body], [202, { queued: 'EXTRACT' }]);
+    await eventually(async () => Boolean(await pendingOf(note.id)), 'a requested extraction should land in the queue', 20_000);
+    assert.equal((await pendingOf(note.id)).typeCode, 'UTILITY_BILL');
+
+    const inQueue = async () => (await request('/api/review?limit=50', { token: owner.token })).body.items.some((entry) => entry.documentId === note.id);
+    assert.ok(await inQueue());
+    assert.equal((await request(`/api/documents/${note.id}`, { method: 'DELETE', token: owner.token })).status, 204);
+    assert.ok(!await inQueue(), 'a document in the trash leaves the queue');
+    assert.equal((await request(`/api/documents/${note.id}/extraction`, { token: owner.token })).status, 404);
+    const trashed = (await request('/api/trash', { token: owner.token })).body.items.find((entry) => entry.documentId === note.id);
+    assert.equal((await request(`/api/trash/${trashed.id}/restore`, { method: 'POST', token: owner.token })).status, 200);
+    assert.ok(await inQueue(), 'restoring brings the suggestion back');
+
+    assert.equal((await request(`/api/documents/${rental.id}`, { method: 'DELETE', token: owner.token })).status, 204);
+    const binned = (await request('/api/trash', { token: owner.token })).body.items.find((entry) => entry.documentId === rental.id);
+    assert.equal((await request(`/api/trash/${binned.id}`, { method: 'DELETE', token: owner.token })).status, 204);
+    assert.equal(await db.reminder.count({ where: { event: { action: { obligation: { documentId: rental.id } } }, status: 'PENDING' } }), 0, 'purging cancels pending reminders at once');
+    assert.equal(await db.event.count({ where: { action: { obligation: { documentId: rental.id } }, status: 'UPCOMING' } }), 0);
+    for (const id of [bill.id, note.id]) {
+      assert.equal((await request(`/api/documents/${id}`, { method: 'DELETE', token: owner.token })).status, 204);
+    }
+    await db.integration.update({ where: { id: channel.id }, data: { enabled: false } });
   });
 
   test('trash: a folder goes in as one item and comes back with exactly what went in with it; earlier deletes stay in the trash, like Windows', async () => {
