@@ -1,3 +1,4 @@
+import { UNCLASSIFIED } from './document-types.ts';
 import { authClient } from './api.ts';
 import type { DuplicateCheck } from './duplicates.ts';
 
@@ -170,7 +171,7 @@ export const isProcessing = (document: Pick<DocumentSummary, 'status'>) => docum
 
 export type DocumentTypeFilter = 'pdf' | 'docx' | 'txt' | 'md' | 'image';
 export type DocumentSort = 'created' | 'updated' | 'name' | 'name-desc';
-export interface DocumentFilters { type?: DocumentTypeFilter; folder?: string; sort?: DocumentSort }
+export interface DocumentFilters { type?: DocumentTypeFilter; docType?: string; folder?: string; sort?: DocumentSort }
 export const sortLabels: Record<DocumentSort, string> = {
   created: 'Mới tải lên trước', updated: 'Mới cập nhật trước', name: 'Tên A → Z', 'name-desc': 'Tên Z → A',
 };
@@ -186,14 +187,18 @@ const filterMime: Record<DocumentTypeFilter, string[]> = {
   pdf: ['application/pdf'], docx: [DOCX_MIME], txt: ['text/plain'], md: [MARKDOWN_MIME], image: IMAGE_MIMES,
 };
 
-export function matchesFilters(document: Pick<DocumentSummary, 'file' | 'folderId'>, filters: DocumentFilters): boolean {
+export function matchesFilters(document: Pick<DocumentSummary, 'file' | 'folderId' | 'typeCode'>, filters: DocumentFilters): boolean {
   if (filters.folder !== undefined && document.folderId !== (filters.folder === UNFILED ? null : filters.folder)) return false;
   if (filters.type && !filterMime[filters.type].includes(document.file.mimeType)) return false;
+  if (filters.docType && document.typeCode !== (filters.docType === UNCLASSIFIED ? null : filters.docType)) return false;
   return true;
 }
 
-export const isChanging = (document: Pick<DocumentSummary, 'status' | 'originalDeleting' | 'organizing'>) =>
-  isProcessing(document) || document.originalDeleting || document.organizing;
+const awaitingType = (document: Pick<DocumentSummary, 'status' | 'typeCode' | 'summaryStatus'>) =>
+  document.status === 'SUCCEEDED' && document.typeCode === null && document.summaryStatus === 'PENDING';
+
+export const isChanging = (document: Pick<DocumentSummary, 'status' | 'originalDeleting' | 'organizing' | 'typeCode' | 'summaryStatus'>) =>
+  isProcessing(document) || document.originalDeleting || document.organizing || awaitingType(document);
 
 const problemMessages: Record<string, string> = {
   NO_TEXT_LAYER: 'PDF này là ảnh scan.',
@@ -290,8 +295,8 @@ const statusLabels: Record<DocumentStatus, string> = {
 
 type InfoFields = 'file' | 'pageCount' | 'status' | 'problem' | 'originalInTrash' | 'originalAvailable' | 'originalDeleting' | 'organizing';
 
-export function infoLine(document: Pick<DocumentSummary, InfoFields>): string {
-  const parts = [fileTypeLabel(document)];
+export function infoLine(document: Pick<DocumentSummary, InfoFields>, typeName: string | null = null): string {
+  const parts = typeName ? [typeName, fileTypeLabel(document)] : [fileTypeLabel(document)];
   if (document.pageCount) parts.push(`${document.pageCount.toLocaleString('vi-VN')} trang`);
   if (document.status === 'SUCCEEDED' || document.problem === IMAGE_NO_TEXT) parts.push(formatBytes(document.file.byteSize));
   else parts.push(statusLabels[document.status]);
@@ -331,7 +336,7 @@ export function titleProblem(value: string): string | null {
 export const documentsApi = {
   list(cursor?: string, filters: DocumentFilters = {}) {
     const query = new URLSearchParams({
-      limit: '20', ...(cursor ? { cursor } : {}), ...(filters.type ? { type: filters.type } : {}),
+      limit: '20', ...(cursor ? { cursor } : {}), ...(filters.type ? { type: filters.type } : {}), ...(filters.docType ? { docType: filters.docType } : {}),
       ...(filters.folder ? { folder: filters.folder } : {}), ...(filters.sort && filters.sort !== 'created' ? { sort: filters.sort } : {}),
     });
     return authClient.request<{ items: DocumentSummary[]; nextCursor: string | null }>(`/documents?${query}`);

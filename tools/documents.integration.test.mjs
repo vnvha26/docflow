@@ -155,6 +155,16 @@ async function startFakeAi() {
         response.end(JSON.stringify({ model: 'fake-ai', choices: [{ message: { role: 'assistant', content: JSON.stringify(answer) }, finish_reason: 'stop' }], usage: {} }));
         return;
       }
+      if (system.includes('Xác định loại nghiệp vụ')) {
+        const answer = user.includes('HÓA ĐƠN TIỀN ĐIỆN C2')
+          ? { typeCode: 'UTILITY_BILL', confidence: 0.93, reason: 'Hóa đơn tiền điện có hạn thanh toán.' }
+          : user.includes('C2-CHUA-CHAC')
+            ? { typeCode: 'RENTAL_CONTRACT', confidence: 0.4, reason: 'Có thể là hợp đồng.' }
+            : { typeCode: 'OTHER', confidence: 0.9, reason: 'Không phải loại nào trong danh sách.' };
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ model: 'fake-ai', choices: [{ message: { role: 'assistant', content: JSON.stringify(answer) }, finish_reason: 'stop' }], usage: {} }));
+        return;
+      }
       const photo = JSON.stringify(body.messages ?? []).includes('"image_url"');
       const content = JSON.stringify(photo
         ? { summary: 'Ảnh giả: hai người trên bãi biển.', setting: 'outdoor', place: 'bãi biển', peopleCount: 2, people: 'hai người lớn', weather: 'sunny', timeOfDay: 'day', mainObjects: ['biển'], tags: ['biển'] }
@@ -1070,6 +1080,49 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
     assert.equal(await db.summary.count({ where: { documentId: doc.id } }), 0, 'permanent delete removes the summary at once');
   });
 
+  test('C2: a document with text gets its business type from the worker; an unsure answer is OTHER; a photo is not asked; lists filter by type for the owner only', async () => {
+    const owner = users.e;
+    const typeOf = async (id) => (await request(`/api/documents/${id}`, { token: owner.token })).body.typeCode;
+    const bill = (await upload(owner, { name: 'hoa_don_dien_c2.txt', data: text(`HÓA ĐƠN TIỀN ĐIỆN C2 tháng 10/2026. Tổng tiền 523.000 VNĐ. ${randomUUID()}\n`) })).body.document;
+    const unsure = (await upload(owner, { name: 'giay-to-c2.txt', data: text(`Giấy tờ C2-CHUA-CHAC giữa hai bên. ${randomUUID()}\n`) })).body.document;
+    const photo = (await upload(owner, { name: 'anh-c2.png', data: Buffer.concat([png(), randomBytes(16)]) })).body.document;
+    await eventually(async () => await typeOf(bill.id) === 'UTILITY_BILL' && await typeOf(unsure.id) === 'OTHER', 'the worker should classify both documents', 20_000);
+    assert.equal((await parsed(owner, photo.id)).problem, 'IMAGE_NO_TEXT');
+    assert.equal(await typeOf(photo.id), null, 'a photo without text is never classified');
+    assert.equal(await db.aIJob.count({ where: { documentId: photo.id, kind: 'CLASSIFY' } }), 0);
+    const job = await db.aIJob.findFirstOrThrow({ where: { documentId: bill.id, kind: 'CLASSIFY' } });
+    assert.deepEqual([job.status, job.priority, job.idempotencyKey], ['SUCCEEDED', 0, `classify:${job.versionId}:c1`]);
+    const sent = aiRequests.find((item) => (item.messages?.[0]?.content ?? '').includes('Xác định loại nghiệp vụ') && JSON.stringify(item.messages).includes('HÓA ĐƠN TIỀN ĐIỆN C2'));
+    assert.match(sent.messages.at(-1).content, /^<document>\nTên tệp: hoa don dien c2\n/);
+    assert.deepEqual(sent.response_format?.json_schema?.schema?.properties?.typeCode?.enum, ['UTILITY_BILL', 'RENTAL_CONTRACT', 'WARRANTY_PURCHASE', 'OTHER']);
+
+    const types = await request('/api/document-types', { token: owner.token });
+    assert.equal(types.status, 200);
+    assert.equal(types.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(types.body.map((type) => type.code), ['UTILITY_BILL', 'RENTAL_CONTRACT', 'WARRANTY_PURCHASE', 'OTHER']);
+    assert.ok(types.body[0].fields.some((field) => field.key === 'dueDate' && field.kind === 'date'));
+    assert.equal((await request('/api/document-types')).status, 401);
+
+    const ids = async (query, user = owner) => (await request(`/api/documents?limit=50&${query}`, { token: user.token })).body.items.map((item) => item.id);
+    assert.deepEqual(await ids('docType=UTILITY_BILL'), [bill.id]);
+    assert.ok((await ids('docType=OTHER')).includes(unsure.id));
+    assert.ok(!(await ids('docType=OTHER')).includes(bill.id));
+    assert.ok((await ids('docType=UNCLASSIFIED')).includes(photo.id));
+    assert.deepEqual(await ids('docType=UTILITY_BILL', users.a), [], 'other users never see it');
+    const bad = await request('/api/documents?docType=hoa-don', { token: owner.token });
+    assert.deepEqual([bad.status, Boolean(bad.body.fieldErrors?.docType)], [400, true]);
+
+    await db.$transaction([
+      db.aIJob.deleteMany({ where: { documentId: bill.id, kind: 'CLASSIFY' } }),
+      db.document.update({ where: { id: bill.id }, data: { typeCode: null } }),
+    ]);
+    await eventually(async () => await typeOf(bill.id) === 'UTILITY_BILL', 'housekeeping should classify a document left without a type', 20_000);
+    assert.equal((await db.aIJob.findFirstOrThrow({ where: { documentId: bill.id, kind: 'CLASSIFY' } })).idempotencyKey, `classify:${job.versionId}:c1:r0`);
+    for (const id of [bill.id, unsure.id, photo.id]) {
+      assert.equal((await request(`/api/documents/${id}`, { method: 'DELETE', token: owner.token })).status, 204);
+    }
+  });
+
   test('trash: a folder goes in as one item and comes back with exactly what went in with it; earlier deletes stay in the trash, like Windows', async () => {
     const user = await createUser('trash-folders');
     const folder = async (name, parentId = null) => (await request('/api/folders', { method: 'POST', token: user.token, body: { name, parentId } })).body.folder.id;
@@ -1539,16 +1592,18 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
     assert.equal(await objectExists(key), false);
   });
 
-  test('jobs: concurrent claims never share a job; retries back off; expired leases are fenced', async () => {
+  test('jobs: concurrent claims never share a job; retries back off; expired leases are fenced', async (t) => {
+    await stopWorker();
+    t.after(() => { if (!worker || worker.exitCode !== null) startWorker(); });
     const { JobQueue } = await compiled('jobs/job-queue.service.js');
     const user = users.b;
     const ids = [];
     for (let index = 0; index < 8; index++) {
-      ids.push((await db.aIJob.create({ data: { userId: user.id, kind: 'CLASSIFY', idempotencyKey: `classify:${user.id}:${index}`, maxAttempts: 2 } })).id);
+      ids.push((await db.aIJob.create({ data: { userId: user.id, kind: 'EXTRACT', idempotencyKey: `extract-test:${user.id}:${index}`, maxAttempts: 2 } })).id);
     }
     const one = new JobQueue(db);
     const two = new JobQueue(db);
-    const [first, second] = await Promise.all([one.claim(['CLASSIFY'], 8), two.claim(['CLASSIFY'], 8)]);
+    const [first, second] = await Promise.all([one.claim(['EXTRACT'], 8), two.claim(['EXTRACT'], 8)]);
     const claimed = [...first, ...second].map((job) => job.id).filter((id) => ids.includes(id));
     assert.equal(claimed.length, 8);
     assert.equal(new Set(claimed).size, 8, 'no job is claimed twice');
@@ -1559,7 +1614,7 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
     assert.equal(retried.status, 'FAILED');
     assert.ok(retried.availableAt > new Date(), 'a failed job waits before retrying');
     await db.aIJob.update({ where: { id: job.id }, data: { availableAt: new Date() } });
-    const [again] = await one.claim(['CLASSIFY'], 1);
+    const [again] = await one.claim(['EXTRACT'], 1);
     assert.equal(again.id, job.id);
     assert.equal(again.attempts, 2);
     assert.equal(await one.fail(again, 'TEST_FAILURE'), 'dead', 'the last attempt goes to DEAD');
@@ -1567,11 +1622,12 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
     const owner = first.includes(leased) ? one : two;
     await db.aIJob.update({ where: { id: leased.id }, data: { leaseUntil: new Date(Date.now() - 1_000) } });
     const thief = new JobQueue(db);
-    const [taken] = await thief.claim(['CLASSIFY'], 1);
+    const [taken] = await thief.claim(['EXTRACT'], 1);
     assert.equal(taken.id, leased.id, 'an expired lease is claimed again');
     assert.equal(await owner.complete(leased), false, 'the old owner can no longer complete it');
     assert.equal(await thief.complete(taken), true);
     await db.aIJob.deleteMany({ where: { userId: user.id } });
+    startWorker();
   });
 
   test('key rotation: the worker re-wraps data keys under the new KEK and originals still download', async () => {
@@ -1917,6 +1973,7 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
     const late = await request('/api/organize/undo', { method: 'POST', token: owner.token, body: { suggestionIds: [moved.suggestionId] } });
     assert.deepEqual([late.status, late.body], [200, { undone: 0, skipped: 1 }], 'a file the user moved since is left alone');
     assert.equal((await doc(bt1.id)).folderId, other.id);
+    assert.equal((await request(`/api/documents/${bt1.id}`, { method: 'PATCH', token: owner.token, body: { folderId: folder.id } })).status, 200);
 
     const bt2 = (await upload(owner, { name: 'giai-tich-bt2.txt', data: text() }, auto)).body.document;
     await eventually(async () => (await doc(bt2.id)).folderId === folder.id, 'the second exercise should be moved too', 30_000);

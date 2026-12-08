@@ -200,3 +200,23 @@ test('file badges and summary button state reflect each file type and AI status'
   assert.equal(summaryButtonMeta(photo).shortLabel, 'Mô tả');
   assert.match(summaryButtonMeta(photo).title, /mô tả ảnh/);
 });
+
+test('filters: by business type, with UNCLASSIFIED for documents that have none yet', () => {
+  assert.equal(matchesFilters(doc({ typeCode: 'UTILITY_BILL' }), { docType: 'UTILITY_BILL' }), true);
+  assert.equal(matchesFilters(doc({ typeCode: 'OTHER' }), { docType: 'UTILITY_BILL' }), false);
+  assert.equal(matchesFilters(doc({ typeCode: null }), { docType: 'UTILITY_BILL' }), false);
+  assert.equal(matchesFilters(doc({ typeCode: null }), { docType: 'UNCLASSIFIED' }), true);
+  assert.equal(matchesFilters(doc({ typeCode: 'OTHER' }), { docType: 'UNCLASSIFIED' }), false);
+});
+
+test('info line: a known business type comes first', () => {
+  assert.equal(infoLine(doc({ pageCount: 1 }), 'Hóa đơn tiện ích'), 'Hóa đơn tiện ích · PDF · 1 trang · 1000 B');
+  assert.equal(infoLine(doc({ pageCount: 1 }), null), 'PDF · 1 trang · 1000 B');
+});
+
+test('the page keeps asking while a freshly read document still waits for its type', () => {
+  assert.equal(isChanging(doc({ typeCode: null, summaryStatus: 'PENDING' })), true);
+  assert.equal(isChanging(doc({ typeCode: 'OTHER', summaryStatus: 'PENDING' })), false);
+  assert.equal(isChanging(doc({ typeCode: null, summaryStatus: 'READY' })), false, 'an old document without a type is not polled forever');
+  assert.equal(isChanging(doc({ typeCode: null, summaryStatus: 'PENDING', status: 'UNSUPPORTED', problem: 'IMAGE_NO_TEXT' })), false, 'a photo never gets a type');
+});

@@ -5,6 +5,8 @@ import { lockUserFiles } from '../database/locks';
 import { PrismaService } from '../database/prisma.service';
 import { ClaimedJob, JobQueue } from '../jobs/job-queue.service';
 import { IMAGE_MIME_TYPES } from '../documents/file-type';
+import { queueClassify } from '../extraction/classify.service';
+import { CLASSIFY_PROMPT_VERSION } from '../extraction/classify-text';
 import { OcrClient, OcrError } from '../ocr/ocr-client';
 import { DocumentUnavailableError, RetentionService } from '../retention/retention.service';
 import { ObjectStorage } from '../storage/object-storage';
@@ -180,7 +182,10 @@ export class ParseService {
             pageCount: outcome.pageCount, charCount: outcome.text.length,
           },
         });
-        if (chunks.length) await this.queueSummaryOnce(transaction, target, SUMMARY_PROMPT_VERSION);
+        if (chunks.length) {
+          await this.queueSummaryOnce(transaction, target, SUMMARY_PROMPT_VERSION);
+          await queueClassify(transaction, this.jobs, target, `classify:${versionId}:${CLASSIFY_PROMPT_VERSION}`);
+        }
       }
     }, STORE_TRANSACTION);
   }

@@ -287,6 +287,10 @@ export class TrashService {
     await transaction.documentEmbedding.deleteMany({ where: { userId, documentId: { in: documentIds } } });
     await transaction.folderSuggestion.deleteMany({ where: { userId, documentId: { in: documentIds } } });
     await transaction.extractedMetadata.updateMany({
+      where: { userId, documentId: { in: documentIds }, status: { in: ['PENDING', 'CONFIRMED'] } },
+      data: { status: 'SUPERSEDED', confirmedAt: null },
+    });
+    await transaction.extractedMetadata.updateMany({
       where: { userId, documentId: { in: documentIds } },
       data: { fields: {}, evidence: {}, summary: null, confirmedFields: Prisma.DbNull, revision: { increment: 1 } },
     });

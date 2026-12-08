@@ -3,6 +3,7 @@ import { AccountModule } from './account/account.module';
 import { AuthModule } from './auth/auth.module';
 import { SettingsModule } from './config';
 import { DatabaseModule } from './database/database.module';
+import { DocumentTypesApiModule } from './document-types/document-types-api.module';
 import { DocumentsModule } from './documents/documents.module';
 import { FoldersModule } from './folders/folders.module';
 import { HealthController } from './health/health.controller';
@@ -11,7 +12,7 @@ import { OrganizeApiModule } from './organize/organize-api.module';
 import { TrashModule } from './trash/trash.module';
 
 @Module({
-  imports: [SettingsModule, DatabaseModule, JobsModule, AuthModule, AccountModule, DocumentsModule, FoldersModule, TrashModule, OrganizeApiModule],
+  imports: [SettingsModule, DatabaseModule, JobsModule, AuthModule, AccountModule, DocumentsModule, FoldersModule, TrashModule, OrganizeApiModule, DocumentTypesApiModule],
   controllers: [HealthController],
 })
 export class AppModule {}

@@ -1,6 +1,8 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { AiConfig, API_CONFIG, OcrConfig } from '../config';
 import { FileVault } from '../crypto/file-vault.service';
+import { CLASSIFY_ATTEMPTS, CLASSIFY_PRIORITY } from '../extraction/classify.service';
+import { CLASSIFY_PROMPT_VERSION } from '../extraction/classify-text';
 import { PrismaService } from '../database/prisma.service';
 import { EMBED_ATTEMPTS, EMBED_PRIORITY, ORGANIZE_ATTEMPTS, ORGANIZE_PRIORITY } from '../organize/embed.service';
 import { parserVersion } from '../parsing/text';
@@ -15,6 +17,7 @@ const OUTAGE_CODES = ['OCR_UNAVAILABLE'];
 const OUTAGE_RETRY_MINUTES = 10;
 const OUTAGE_MAX_JOBS = 20;
 const EMBED_MAX_JOBS = 5;
+const CLASSIFY_MAX_JOBS = 5;
 
 @Injectable()
 export class MaintenanceService {
@@ -193,6 +196,29 @@ export class MaintenanceService {
     return embeds + organize;
   }
 
+  async resumeClassifications(limit = 50): Promise<number> {
+    return this.prisma.$executeRaw`
+      INSERT INTO "AIJob" ("userId", "kind", "documentId", "versionId", "idempotencyKey", "priority", "maxAttempts", "updatedAt")
+      SELECT v."userId", 'CLASSIFY', v."documentId", v."id",
+        'classify:' || v."id" || ':' || ${CLASSIFY_PROMPT_VERSION} || ':r' || n."total"::text, ${CLASSIFY_PRIORITY}, ${CLASSIFY_ATTEMPTS}, now()
+      FROM "DocumentVersion" v
+      JOIN "Document" d ON d."id" = v."documentId" AND d."deletedAt" IS NULL AND d."typeCode" IS NULL
+      JOIN LATERAL (
+        SELECT count(*) AS "total" FROM "AIJob" a WHERE a."versionId" = v."id" AND a."kind" = 'CLASSIFY'
+      ) n ON true
+      WHERE v."number" = (SELECT max(w."number") FROM "DocumentVersion" w WHERE w."documentId" = v."documentId")
+        AND v."parseState" = 'SUCCEEDED'
+        AND n."total" < ${CLASSIFY_MAX_JOBS}
+        AND EXISTS (SELECT 1 FROM "DocumentChunk" c WHERE c."versionId" = v."id")
+        AND NOT EXISTS (SELECT 1 FROM "ExtractedMetadata" m WHERE m."documentId" = d."id")
+        AND NOT EXISTS (
+          SELECT 1 FROM "AIJob" a WHERE a."documentId" = d."id" AND a."kind" IN ('PARSE', 'CLASSIFY')
+            AND a."status" IN ('QUEUED', 'RUNNING', 'FAILED'))
+      ORDER BY v."createdAt"
+      LIMIT ${limit}
+      ON CONFLICT ("idempotencyKey") DO NOTHING`;
+  }
+
   async rewrapKeys(limit = 200): Promise<number> {
     const active = this.vault.activeKekId;
     const copies = await this.prisma.fileCopy.findMany({
@@ -216,7 +242,7 @@ export class MaintenanceService {
     return rewrapped;
   }
 
-  async runOnce(): Promise<{ trashPurged: number; deleted: number; removed: number; abandoned: number; rewrapped: number; parseQueued: number; parseFailed: number; summaryQueued: number; embedQueued: number }> {
+  async runOnce(): Promise<{ trashPurged: number; deleted: number; removed: number; abandoned: number; rewrapped: number; parseQueued: number; parseFailed: number; summaryQueued: number; embedQueued: number; classifyQueued: number }> {
     const trashPurged = await this.trash.purgeExpired();
     const { deleted } = await this.retention.deletePendingBlobs();
     const removed = await this.retention.sweepPurged();
@@ -225,6 +251,9 @@ export class MaintenanceService {
     const parse = await this.resumeParsing();
     const summaryQueued = await this.resumeSummaries();
     const embedQueued = await this.resumeEmbeddings();
-    return { trashPurged, deleted, removed, abandoned, rewrapped, parseQueued: parse.queued, parseFailed: parse.failed, summaryQueued, embedQueued };
+    const classifyQueued = await this.resumeClassifications();
+    return {
+      trashPurged, deleted, removed, abandoned, rewrapped, parseQueued: parse.queued, parseFailed: parse.failed, summaryQueued, embedQueued, classifyQueued,
+    };
   }
 }

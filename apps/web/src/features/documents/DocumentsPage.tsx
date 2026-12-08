@@ -9,6 +9,8 @@ import {
   MAX_UPLOAD_MB, precheck, problemMessage, sortLabels, summaryButtonMeta,
 } from '../../lib/documents';
 import type { DocumentFilters, DocumentSort, DocumentSummary, DocumentTypeFilter, StorageUsage, UploadDecision, UploadResult } from '../../lib/documents';
+import { docTypeLabel, docTypeOptions, documentTypesApi, typeName } from '../../lib/document-types';
+import type { DocumentTypeInfo } from '../../lib/document-types';
 import { sha256Hex } from '../../lib/duplicates';
 import type { DuplicateCheck, DuplicateChoice } from '../../lib/duplicates';
 import { canCreateIn, childrenOf, foldersApi, MAX_FOLDER_DEPTH, moveProblem, pathLabel, pathOf, UNFILED } from '../../lib/folders';
@@ -29,7 +31,7 @@ import type { FolderAction } from './FolderPane';
 import { OrganizeBox } from './OrganizeBox';
 import { openOriginal } from './original-file';
 import { SummaryDialog } from './SummaryDialog';
-import { TypeFilterMenu } from './TypeFilterMenu';
+import { FilterMenu, TypeFilterMenu } from './TypeFilterMenu';
 import { useMarquee } from './useMarquee';
 import './documents.css';
 
@@ -108,6 +110,8 @@ export function DocumentsPage({ user }: { user: User }) {
   const [sort, setSort] = useState<DocumentSort>('created');
   const [tree, setTree] = useState<FolderTree | null>(null);
   const [fileType, setFileType] = useState<DocumentTypeFilter | undefined>(undefined);
+  const [docType, setDocType] = useState<string | undefined>(undefined);
+  const [types, setTypes] = useState<DocumentTypeInfo[]>([]);
   const [organize, setOrganize] = useState<OrganizeView | null>(null);
   const [zoneOver, setZoneOver] = useState(false);
   const [autoNotice, setAutoNotice] = useState('');
@@ -123,11 +127,11 @@ export function DocumentsPage({ user }: { user: User }) {
   const folders = tree?.folders ?? [];
   const openFolder = view === ALL || view === UNFILED ? null : folders.find((folder) => folder.id === view) ?? null;
   const uploadFolderId = openFolder?.id ?? null;
-  const filters: DocumentFilters = { type: fileType, folder: view === ALL ? undefined : view, sort };
+  const filters: DocumentFilters = { type: fileType, docType, folder: view === ALL ? undefined : view, sort };
   const currentFilters = useRef(filters);
   currentFilters.current = filters;
   const listRun = useRef(0);
-  const filtered = Boolean(fileType);
+  const filtered = Boolean(fileType || docType);
   const [usage, setUsage] = useState<StorageUsage | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const autoInput = useRef<HTMLInputElement>(null);
@@ -188,6 +192,7 @@ export function DocumentsPage({ user }: { user: User }) {
       setUsage(null);
       setTree(null);
       setFileType(undefined);
+      setDocType(undefined);
       setSort('created');
       setDialog(null);
       setSummaryOf(null);
@@ -227,7 +232,7 @@ export function DocumentsPage({ user }: { user: User }) {
     setLoading(true);
     setError('');
     setSelected([]);
-    documentsApi.list(undefined, { type: fileType, folder: view === ALL ? undefined : view, sort }).then((page) => {
+    documentsApi.list(undefined, { type: fileType, docType, folder: view === ALL ? undefined : view, sort }).then((page) => {
       if (!active) return;
       setDocuments(page.items);
       setCursor(page.nextCursor);
@@ -238,7 +243,13 @@ export function DocumentsPage({ user }: { user: User }) {
       if (!(failure instanceof StaleSessionError)) setError(failureMessage(failure, 'Chưa thể tải danh sách tài liệu.'));
     }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [user.id, fileType, view, sort, reload]);
+  }, [user.id, fileType, docType, view, sort, reload]);
+
+  useEffect(() => {
+    let active = true;
+    documentTypesApi.list(user.id).then((list) => { if (active) setTypes(list); }).catch(() => { if (active) setTypes([]); });
+    return () => { active = false; };
+  }, [user.id]);
 
   const changingIds = documents.filter(isChanging).slice(0, POLL_BATCH).map((item) => item.id).join(',');
 
@@ -721,7 +732,7 @@ export function DocumentsPage({ user }: { user: User }) {
   const mayNest = canCreateIn(folders, openFolder?.id ?? null);
   const showSkeleton = loading && !documents.length && !subfolders.length && !error;
   const emptyText = filtered
-    ? { title: 'Không có tài liệu khớp bộ lọc', hint: 'Thử chọn loại tệp khác.' }
+    ? { title: 'Không có tài liệu khớp bộ lọc', hint: 'Thử chọn hoặc bỏ bộ lọc khác.' }
     : openFolder
       ? { title: 'Thư mục này chưa có tài liệu', hint: 'Bấm “Tải tài liệu” hoặc kéo thả tệp vào đây. Tài liệu đã có thì kéo vào thư mục ở cây bên trái.' }
       : view === UNFILED
@@ -801,6 +812,8 @@ export function DocumentsPage({ user }: { user: User }) {
           </div>}
           {error && <div className="form-alert documents-alert" role="alert"><span aria-hidden="true">!</span><p>{error}</p></div>}
           {(documents.length > 0 || filtered) && <div className="document-filters" role="group" aria-label="Lọc tài liệu">
+            {types.length > 0 && <FilterMenu name="Loại tài liệu" icon="folder" value={docType} options={docTypeOptions(types)}
+              currentLabel={docTypeLabel(types, docType)} onChange={setDocType} />}
             <TypeFilterMenu value={fileType} onChange={setFileType} />
             <select className="filter-select sort-select" aria-label="Sắp xếp" value={sort} onChange={(event) => setSort(event.target.value as DocumentSort)}>
               {(Object.keys(sortLabels) as DocumentSort[]).map((key) => <option key={key} value={key}>{sortLabels[key]}</option>)}
@@ -834,7 +847,7 @@ export function DocumentsPage({ user }: { user: User }) {
             <span><Icon name="folder" size={26} /></span>
             <strong>{emptyText.title}</strong>
             <p>{emptyText.hint}</p>
-            {filtered && <button type="button" className="button-secondary" onClick={() => setFileType(undefined)}>Bỏ lọc</button>}
+            {filtered && <button type="button" className="button-secondary" onClick={() => { setFileType(undefined); setDocType(undefined); }}>Bỏ lọc</button>}
           </div>}
           {(documents.length > 0 || subfolders.length > 0) && <ul className={`document-list${loading ? ' is-reloading' : ''}`} aria-busy={loading}>
             <li className="document-columns">
@@ -899,7 +912,7 @@ export function DocumentsPage({ user }: { user: User }) {
                     : <strong className="document-title" title={`Bản gốc không còn lưu nên không xem được · Tên tệp gốc: ${item.file.name}`}>{item.title}</strong>}
                   <p className={`document-line tone-${statusTone(item)}`}>
                     {isProcessing(item) ? <span className="spinner spinner-tiny" /> : <span className="status-dot" aria-hidden="true" />}
-                    {infoLine(item)}{item.originalDeleting && ' · Đang xóa bản gốc…'}
+                    {infoLine(item, typeName(types, item.typeCode))}{item.originalDeleting && ' · Đang xóa bản gốc…'}
                   </p>
                   {view === ALL && item.folderId && pathLabel(folders, item.folderId) && <button type="button" className="document-folder" onClick={() => select(item.folderId!)}
                     title="Mở thư mục này"><Icon name="folder" size={13} />{pathLabel(folders, item.folderId)}</button>}
