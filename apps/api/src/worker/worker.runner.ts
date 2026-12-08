@@ -6,6 +6,7 @@ import { ClaimedJob, JobQueue } from '../jobs/job-queue.service';
 import { DocumentUnavailableError, RetentionService } from '../retention/retention.service';
 import { MaintenanceService } from '../retention/maintenance.service';
 import { ClassifyService } from '../extraction/classify.service';
+import { ExtractService } from '../extraction/extract.service';
 import { EmbedService } from '../organize/embed.service';
 import { OrganizeService } from '../organize/organize.service';
 import { ParseService } from '../parsing/parse.service';
@@ -31,6 +32,7 @@ export class WorkerRunner {
     @Inject(EmbedService) private readonly embeddings: EmbedService,
     @Inject(OrganizeService) private readonly organizer: OrganizeService,
     @Inject(ClassifyService) private readonly classifier: ClassifyService,
+    @Inject(ExtractService) private readonly extractor: ExtractService,
     @Inject(API_CONFIG) private readonly config: ApiConfig,
   ) {
     this.handlers = {
@@ -40,6 +42,7 @@ export class WorkerRunner {
       EMBED: (job) => this.embeddings.handle(job),
       ORGANIZE: (job) => this.organizer.handle(job),
       CLASSIFY: (job) => this.classifier.handle(job),
+      EXTRACT: (job) => this.extractor.handle(job),
     };
     this.onDead = {
       PARSE: (job, code) => this.parser.markFailed(job, code),
