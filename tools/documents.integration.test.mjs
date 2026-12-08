@@ -155,8 +155,22 @@ async function startFakeAi() {
         response.end(JSON.stringify({ model: 'fake-ai', choices: [{ message: { role: 'assistant', content: JSON.stringify(answer) }, finish_reason: 'stop' }], usage: {} }));
         return;
       }
+      if (system.includes('Trích các trường sau')) {
+        const pick = (value, quote) => ({ value, quote });
+        const none = pick(null, null);
+        const answer = system.includes('Hóa đơn tiện ích')
+          ? { confidence: 0.88, fields: {
+            utilityKind: pick('ELECTRICITY', 'HÓA ĐƠN TIỀN ĐIỆN'), providerName: pick('EVN Hà Nội', 'EVN Hà Nội'), customerCode: none,
+            billingPeriod: pick('10/2026', 'tháng 10/2026'), issueDate: none, dueDate: pick('2026-11-15', 'Hạn thanh toán: 15/11/2026'),
+            totalAmount: pick(523000, 'tổng tiền thanh toán:  523.000 VNĐ'), currency: none, paymentStatus: none,
+          } }
+          : { confidence: 0.1, fields: {} };
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ model: 'fake-ai', choices: [{ message: { role: 'assistant', content: JSON.stringify(answer) }, finish_reason: 'stop' }], usage: {} }));
+        return;
+      }
       if (system.includes('Xác định loại nghiệp vụ')) {
-        const answer = user.includes('HÓA ĐƠN TIỀN ĐIỆN C2')
+        const answer = user.includes('HÓA ĐƠN TIỀN ĐIỆN C')
           ? { typeCode: 'UTILITY_BILL', confidence: 0.93, reason: 'Hóa đơn tiền điện có hạn thanh toán.' }
           : user.includes('C2-CHUA-CHAC')
             ? { typeCode: 'RENTAL_CONTRACT', confidence: 0.4, reason: 'Có thể là hợp đồng.' }
@@ -1112,13 +1126,65 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
     const bad = await request('/api/documents?docType=hoa-don', { token: owner.token });
     assert.deepEqual([bad.status, Boolean(bad.body.fieldErrors?.docType)], [400, true]);
 
+    await eventually(async () => await db.extractedMetadata.count({ where: { documentId: bill.id } }) > 0, 'a typed bill is extracted next', 20_000);
     await db.$transaction([
-      db.aIJob.deleteMany({ where: { documentId: bill.id, kind: 'CLASSIFY' } }),
+      db.aIJob.deleteMany({ where: { documentId: bill.id, kind: { in: ['CLASSIFY', 'EXTRACT'] } } }),
+      db.extractedMetadata.deleteMany({ where: { documentId: bill.id } }),
       db.document.update({ where: { id: bill.id }, data: { typeCode: null } }),
     ]);
     await eventually(async () => await typeOf(bill.id) === 'UTILITY_BILL', 'housekeeping should classify a document left without a type', 20_000);
     assert.equal((await db.aIJob.findFirstOrThrow({ where: { documentId: bill.id, kind: 'CLASSIFY' } })).idempotencyKey, `classify:${job.versionId}:c1:r0`);
     for (const id of [bill.id, unsure.id, photo.id]) {
+      assert.equal((await request(`/api/documents/${id}`, { method: 'DELETE', token: owner.token })).status, 204);
+    }
+  });
+
+  test('C3: a confident type is extracted into a pending result whose quotes point at the real text; OTHER is not; housekeeping catches up', async () => {
+    const owner = users.e;
+    const content = `HÓA ĐƠN TIỀN ĐIỆN C3 tháng 10/2026.\nTổng tiền thanh toán:   523.000 VNĐ.\nHạn thanh toán: 15/11/2026. ${randomUUID()}\n`;
+    const bill = (await upload(owner, { name: 'hoa_don_c3.txt', data: text(content) })).body.document;
+    const other = (await upload(owner, { name: 'ghi-chu-c3.txt', data: text(`Ghi chú đi chợ C3. ${randomUUID()}\n`) })).body.document;
+    const pending = async () => db.extractedMetadata.findFirst({ where: { documentId: bill.id, status: 'PENDING' } });
+    await eventually(async () => Boolean(await pending()), 'the worker should extract the bill', 20_000);
+    const row = await pending();
+    const version = await db.documentVersion.findFirstOrThrow({ where: { documentId: bill.id } });
+    assert.deepEqual([row.versionId, row.typeCode, row.promptVersion, row.schemaVersion, row.modelId], [version.id, 'UTILITY_BILL', 'e1', 1, 'fake-ai']);
+    assert.deepEqual(row.fields, {
+      utilityKind: 'ELECTRICITY', providerName: 'EVN Hà Nội', customerCode: null, billingPeriod: '10/2026', issueDate: null,
+      dueDate: '2026-11-15', totalAmount: 523000, currency: 'VND', paymentStatus: null,
+    });
+    const chunks = await db.documentChunk.findMany({ where: { versionId: version.id }, orderBy: { ordinal: 'asc' } });
+    const amount = row.evidence.totalAmount;
+    assert.equal(amount.grounded, true);
+    assert.equal(amount.quote, 'Tổng tiền thanh toán:   523.000 VNĐ', 'the stored quote is the real text, not what the model typed');
+    const chunk = chunks.find((item) => item.id === amount.chunkId);
+    assert.ok(chunk, 'the evidence points at a chunk of this version');
+    assert.equal(chunk.content.slice(amount.charStart - chunk.charStart, amount.charEnd - chunk.charStart), amount.quote);
+    assert.equal(row.evidence.dueDate.grounded, true);
+    assert.equal(row.evidence.providerName.grounded, false, 'a value that is not in the text is kept but flagged');
+    assert.equal(row.evidence.currency.derived, true);
+    assert.equal(Number(row.confidence), 0.66, 'an unfound value lowers the confidence');
+
+    const job = await db.aIJob.findFirstOrThrow({ where: { documentId: bill.id, kind: 'EXTRACT' } });
+    assert.deepEqual([job.status, job.priority, job.idempotencyKey, job.payload], ['SUCCEEDED', -1, `extract:${version.id}:UTILITY_BILL:e1`, { typeCode: 'UTILITY_BILL' }]);
+    const sent = aiRequests.find((item) => (item.messages?.[0]?.content ?? '').includes('Trích các trường sau') && JSON.stringify(item.messages).includes('C3 tháng 10/2026'));
+    assert.match(sent.messages.at(-1).content, /^<document>\nTên tệp: hoa don c3\n/);
+    assert.deepEqual(Object.keys(sent.response_format.json_schema.schema.properties.fields.properties).sort(), Object.keys(row.fields).sort());
+    assert.ok(!sent.messages[0].content.includes('Tổng tiền thanh toán'), 'the document never reaches the instructions');
+
+    await eventually(async () => (await request(`/api/documents/${other.id}`, { token: owner.token })).body.typeCode === 'OTHER', 'the note should be OTHER', 20_000);
+    assert.equal(await db.aIJob.count({ where: { documentId: other.id, kind: 'EXTRACT' } }), 0, 'OTHER is never extracted');
+    assert.equal(await db.extractedMetadata.count({ where: { documentId: other.id } }), 0);
+    assertPrivate((await request(`/api/documents/${bill.id}`, { token: owner.token })).body);
+
+    await db.$transaction([
+      db.extractedMetadata.deleteMany({ where: { documentId: bill.id } }),
+      db.aIJob.deleteMany({ where: { documentId: bill.id, kind: 'EXTRACT' } }),
+    ]);
+    await eventually(async () => Boolean(await pending()), 'housekeeping should extract a typed document left without a result', 20_000);
+    assert.equal((await db.aIJob.findFirstOrThrow({ where: { documentId: bill.id, kind: 'EXTRACT' } })).idempotencyKey, `extract:${version.id}:UTILITY_BILL:e1:r0`);
+    assert.equal(await db.extractedMetadata.count({ where: { documentId: bill.id } }), 1);
+    for (const id of [bill.id, other.id]) {
       assert.equal((await request(`/api/documents/${id}`, { method: 'DELETE', token: owner.token })).status, 204);
     }
   });
@@ -1599,11 +1665,11 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
     const user = users.b;
     const ids = [];
     for (let index = 0; index < 8; index++) {
-      ids.push((await db.aIJob.create({ data: { userId: user.id, kind: 'EXTRACT', idempotencyKey: `extract-test:${user.id}:${index}`, maxAttempts: 2 } })).id);
+      ids.push((await db.aIJob.create({ data: { userId: user.id, kind: 'EXTRACT', idempotencyKey: `extract-test:${user.id}:${index}`, priority: 100, maxAttempts: 2 } })).id);
     }
     const one = new JobQueue(db);
     const two = new JobQueue(db);
-    const [first, second] = await Promise.all([one.claim(['EXTRACT'], 8), two.claim(['EXTRACT'], 8)]);
+    const [first, second] = await Promise.all([one.claim(['EXTRACT'], 4), two.claim(['EXTRACT'], 4)]);
     const claimed = [...first, ...second].map((job) => job.id).filter((id) => ids.includes(id));
     assert.equal(claimed.length, 8);
     assert.equal(new Set(claimed).size, 8, 'no job is claimed twice');

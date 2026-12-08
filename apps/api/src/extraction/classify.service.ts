@@ -7,6 +7,7 @@ import { DocumentTypesService } from '../document-types/document-types.service';
 import { ClaimedJob, JobQueue } from '../jobs/job-queue.service';
 import { DocumentUnavailableError, RetentionService } from '../retention/retention.service';
 import { joinChunks } from '../summary/summary-text';
+import { queueExtract } from './extract.service';
 import { ClassifyOutput, classifyInput, classifyInstructions, classifySchema, decideType } from './classify-text';
 
 const CLASSIFY_LEASE_SECONDS = 300;
@@ -75,7 +76,9 @@ export class ClassifyService {
         UPDATE "Document" d SET "typeCode" = ${decision.typeCode}, "revision" = d."revision" + 1
         WHERE d."id" = ${target.documentId}::uuid AND d."userId" = ${target.userId}::uuid AND d."deletedAt" IS NULL
           AND EXISTS (SELECT 1 FROM "DocumentVersion" v WHERE v."id" = ${target.versionId}::uuid AND v."documentId" = d."id")`;
-      if (saved) this.logger.log(`Phân loại version ${target.versionId}: ${decision.typeCode} (${decision.confidence}).`);
+      if (!saved) return;
+      if (decision.accepted) await queueExtract(transaction, this.jobs, target, decision.typeCode);
+      this.logger.log(`Phân loại version ${target.versionId}: ${decision.typeCode} (${decision.confidence}).`);
     });
   }
 }

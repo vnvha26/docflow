@@ -3,6 +3,9 @@ import { AiConfig, API_CONFIG, OcrConfig } from '../config';
 import { FileVault } from '../crypto/file-vault.service';
 import { CLASSIFY_ATTEMPTS, CLASSIFY_PRIORITY } from '../extraction/classify.service';
 import { CLASSIFY_PROMPT_VERSION } from '../extraction/classify-text';
+import { EXTRACT_ATTEMPTS, EXTRACT_PRIORITY } from '../extraction/extract.service';
+import { EXTRACT_PROMPT_VERSION } from '../extraction/extract-text';
+import { OTHER_TYPE } from '../document-types/document-types';
 import { PrismaService } from '../database/prisma.service';
 import { EMBED_ATTEMPTS, EMBED_PRIORITY, ORGANIZE_ATTEMPTS, ORGANIZE_PRIORITY } from '../organize/embed.service';
 import { parserVersion } from '../parsing/text';
@@ -18,6 +21,7 @@ const OUTAGE_RETRY_MINUTES = 10;
 const OUTAGE_MAX_JOBS = 20;
 const EMBED_MAX_JOBS = 5;
 const CLASSIFY_MAX_JOBS = 5;
+const EXTRACT_MAX_JOBS = 5;
 
 @Injectable()
 export class MaintenanceService {
@@ -219,6 +223,30 @@ export class MaintenanceService {
       ON CONFLICT ("idempotencyKey") DO NOTHING`;
   }
 
+  async resumeExtractions(limit = 50): Promise<number> {
+    return this.prisma.$executeRaw`
+      INSERT INTO "AIJob" ("userId", "kind", "documentId", "versionId", "payload", "idempotencyKey", "priority", "maxAttempts", "updatedAt")
+      SELECT v."userId", 'EXTRACT', v."documentId", v."id", jsonb_build_object('typeCode', d."typeCode"),
+        'extract:' || v."id" || ':' || d."typeCode" || ':' || ${EXTRACT_PROMPT_VERSION} || ':r' || n."total"::text, ${EXTRACT_PRIORITY}, ${EXTRACT_ATTEMPTS}, now()
+      FROM "DocumentVersion" v
+      JOIN "Document" d ON d."id" = v."documentId" AND d."deletedAt" IS NULL AND d."typeCode" IS NOT NULL AND d."typeCode" <> ${OTHER_TYPE}
+      JOIN "DocumentType" t ON t."code" = d."typeCode" AND t."isActive"
+      JOIN LATERAL (
+        SELECT count(*) AS "total" FROM "AIJob" a WHERE a."versionId" = v."id" AND a."kind" = 'EXTRACT'
+      ) n ON true
+      WHERE v."number" = (SELECT max(w."number") FROM "DocumentVersion" w WHERE w."documentId" = v."documentId")
+        AND v."parseState" = 'SUCCEEDED'
+        AND n."total" < ${EXTRACT_MAX_JOBS}
+        AND EXISTS (SELECT 1 FROM "DocumentChunk" c WHERE c."versionId" = v."id")
+        AND NOT EXISTS (SELECT 1 FROM "ExtractedMetadata" m WHERE m."versionId" = v."id" OR (m."documentId" = d."id" AND m."status" = 'CONFIRMED'))
+        AND NOT EXISTS (
+          SELECT 1 FROM "AIJob" a WHERE a."documentId" = d."id" AND a."kind" IN ('PARSE', 'CLASSIFY', 'EXTRACT')
+            AND a."status" IN ('QUEUED', 'RUNNING', 'FAILED'))
+      ORDER BY v."createdAt"
+      LIMIT ${limit}
+      ON CONFLICT ("idempotencyKey") DO NOTHING`;
+  }
+
   async rewrapKeys(limit = 200): Promise<number> {
     const active = this.vault.activeKekId;
     const copies = await this.prisma.fileCopy.findMany({
@@ -242,7 +270,7 @@ export class MaintenanceService {
     return rewrapped;
   }
 
-  async runOnce(): Promise<{ trashPurged: number; deleted: number; removed: number; abandoned: number; rewrapped: number; parseQueued: number; parseFailed: number; summaryQueued: number; embedQueued: number; classifyQueued: number }> {
+  async runOnce(): Promise<{ trashPurged: number; deleted: number; removed: number; abandoned: number; rewrapped: number; parseQueued: number; parseFailed: number; summaryQueued: number; embedQueued: number; classifyQueued: number; extractQueued: number }> {
     const trashPurged = await this.trash.purgeExpired();
     const { deleted } = await this.retention.deletePendingBlobs();
     const removed = await this.retention.sweepPurged();
@@ -252,8 +280,9 @@ export class MaintenanceService {
     const summaryQueued = await this.resumeSummaries();
     const embedQueued = await this.resumeEmbeddings();
     const classifyQueued = await this.resumeClassifications();
+    const extractQueued = await this.resumeExtractions();
     return {
-      trashPurged, deleted, removed, abandoned, rewrapped, parseQueued: parse.queued, parseFailed: parse.failed, summaryQueued, embedQueued, classifyQueued,
+      trashPurged, deleted, removed, abandoned, rewrapped, parseQueued: parse.queued, parseFailed: parse.failed, summaryQueued, embedQueued, classifyQueued, extractQueued,
     };
   }
 }
