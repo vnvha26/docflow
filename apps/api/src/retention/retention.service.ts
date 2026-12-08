@@ -34,6 +34,9 @@ export class RetentionService {
     const embeddings = await db.$executeRaw`
       DELETE FROM "DocumentEmbedding" e USING "Document" d
       WHERE e."documentId" = d."id" AND ${purged}`;
+    const chunkVectors = await db.$executeRaw`
+      DELETE FROM "ChunkEmbedding" e USING "Document" d
+      WHERE e."documentId" = d."id" AND ${purged}`;
     const search = await db.$executeRaw`
       DELETE FROM "DocumentSearch" ds USING "Document" d
       WHERE ds."documentId" = d."id" AND ${purged}`;
@@ -47,7 +50,7 @@ export class RetentionService {
       FROM "Document" d
       WHERE m."documentId" = d."id" AND ${purged}
         AND (m."summary" IS NOT NULL OR jsonb_path_exists(m."evidence", '$.*.quote'))`;
-    return chunks + summaries + embeddings + search + metadata;
+    return chunks + summaries + embeddings + chunkVectors + search + metadata;
   }
 
   async deletePendingBlobs(userId?: string, limit = 200): Promise<{ deleted: number; failed: number }> {

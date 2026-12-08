@@ -19,7 +19,7 @@ before(async () => {
   db = new PGlite({ extensions: { vector, pg_trgm } });
   const dirs = (await readdir(MIGRATIONS, { withFileTypes: true }))
     .filter((d) => d.isDirectory()).map((d) => d.name).sort();
-  assert.equal(dirs.length, 20);
+  assert.equal(dirs.length, 21);
   for (const dir of dirs) await db.exec(await readFile(new URL(`${dir}/migration.sql`, MIGRATIONS), 'utf8'));
   await db.exec(`INSERT INTO "DocumentType" ("code","name","pathTemplate","fieldSchema")
                  VALUES ('RENTAL_CONTRACT','Hợp đồng thuê nhà','Hợp đồng/Thuê nhà/{year}','{"type":"object"}')`);
@@ -79,7 +79,7 @@ async function seedUser(tag) {
 
 test('migrations create the 20 CP1 tables including email challenges and folders', async () => {
   const { count } = await one(`SELECT count(*)::int AS count FROM information_schema.tables WHERE table_schema = 'public'`);
-  assert.equal(count, 26);
+  assert.equal(count, 27);
 });
 
 test('storage levels are gone: accounts and documents have no privacy level, and the enum no longer exists', async () => {
@@ -744,5 +744,21 @@ test('search: one index row per document, owned by the same user, amounts paired
   assert.equal(hit, true);
   await db.query(`DELETE FROM "User" WHERE "id" = $1`, [a.user]);
   const { count } = await one(`SELECT count(*)::int AS count FROM "DocumentSearch" WHERE "documentId" = $1`, [a.doc]);
+  assert.equal(count, 0);
+});
+
+test('search: chunk vectors belong to the same version and user, one per chunk, and go with the account', async () => {
+  const a = await seedUser('a');
+  const b = await seedUser('b');
+  const hash = 'c'.repeat(64);
+  const insert = `INSERT INTO "ChunkEmbedding" ("userId","documentId","versionId","chunkId","model","inputHash","embedding") VALUES ($1,$2,$3,$4,$5,$6,$7)`;
+  await rejects(insert, [a.user, a.doc, a.version, a.chunk, 'm', 'xyz', '[0,1]'], 'ChunkEmbedding_inputHash_check');
+  await rejects(insert, [a.user, a.doc, a.version, a.chunk, ' ', hash, '[0,1]'], 'ChunkEmbedding_model_check');
+  await rejects(insert, [a.user, a.doc, a.version, b.chunk, 'm', hash, '[0,1]'], 'ChunkEmbedding_chunkId_versionId_fkey');
+  await rejects(insert, [b.user, a.doc, a.version, a.chunk, 'm', hash, '[0,1]'], 'ChunkEmbedding_documentId_userId_fkey');
+  await db.query(insert, [a.user, a.doc, a.version, a.chunk, 'm', hash, '[0,1]']);
+  await rejects(insert, [a.user, a.doc, a.version, a.chunk, 'm', hash, '[1,0]'], 'ChunkEmbedding_chunkId_key');
+  await db.query(`DELETE FROM "User" WHERE "id" = $1`, [a.user]);
+  const { count } = await one(`SELECT count(*)::int AS count FROM "ChunkEmbedding"`);
   assert.equal(count, 0);
 });

@@ -11,6 +11,7 @@ import { EMBED_ATTEMPTS, EMBED_PRIORITY, ORGANIZE_ATTEMPTS, ORGANIZE_PRIORITY } 
 import { parserVersion } from '../parsing/text';
 import { ObjectStorage } from '../storage/object-storage';
 import { refreshStaleSearch } from '../search/search-index';
+import { CHUNK_SCOPE, EMBED_MAX_CHUNKS } from '../search/chunk-embed';
 import { SUMMARY_ATTEMPTS, SUMMARY_PRIORITY } from '../summary/summary.service';
 import { PHOTO_PROMPT_VERSION, SUMMARY_PROMPT_VERSION } from '../summary/summary-text';
 import { RetentionService } from './retention.service';
@@ -24,6 +25,7 @@ const EMBED_MAX_JOBS = 5;
 const CLASSIFY_MAX_JOBS = 5;
 const EXTRACT_MAX_JOBS = 5;
 const SEARCH_INDEX_BATCH = 500;
+const CHUNK_BACKFILL_DOCUMENTS = 20;
 
 @Injectable()
 export class MaintenanceService {
@@ -174,10 +176,12 @@ export class MaintenanceService {
       FROM "DocumentVersion" v
       JOIN "Document" d ON d."id" = v."documentId" AND d."deletedAt" IS NULL
       JOIN LATERAL (
-        SELECT count(*) AS "total" FROM "AIJob" a WHERE a."versionId" = v."id" AND a."kind" = 'EMBED'
+        SELECT count(*) AS "total",
+          count(*) FILTER (WHERE a."status" = 'DEAD' AND a."idempotencyKey" LIKE 'embed:' || v."id" || ':' || md5(${model}) || ':%') AS "dead"
+        FROM "AIJob" a WHERE a."versionId" = v."id" AND a."kind" = 'EMBED'
       ) n ON true
       WHERE v."number" = (SELECT max(w."number") FROM "DocumentVersion" w WHERE w."documentId" = v."documentId")
-        AND n."total" < ${EMBED_MAX_JOBS}
+        AND n."dead" < ${EMBED_MAX_JOBS}
         AND NOT EXISTS (SELECT 1 FROM "DocumentEmbedding" e WHERE e."versionId" = v."id" AND e."model" = ${model})
         AND NOT EXISTS (
           SELECT 1 FROM "AIJob" a WHERE a."documentId" = d."id" AND a."kind" IN ('PARSE', 'SUMMARIZE', 'EMBED')
@@ -199,7 +203,31 @@ export class MaintenanceService {
       WHERE NOT EXISTS (
         SELECT 1 FROM "AIJob" a WHERE a."userId" = u."userId" AND a."kind" = 'ORGANIZE' AND a."status" IN ('QUEUED', 'RUNNING', 'FAILED'))
       ON CONFLICT ("idempotencyKey") DO NOTHING`;
-    return embeds + organize;
+    const chunks = await this.prisma.$executeRaw`
+      INSERT INTO "AIJob" ("userId", "kind", "documentId", "versionId", "payload", "idempotencyKey", "priority", "maxAttempts", "updatedAt")
+      SELECT v."userId", 'EMBED', v."documentId", v."id", ${JSON.stringify({ scope: CHUNK_SCOPE })}::jsonb,
+        'embed-chunks:' || v."id" || ':' || md5(${model}) || ':r' || n."total"::text, ${EMBED_PRIORITY}, ${EMBED_ATTEMPTS}, now()
+      FROM "DocumentVersion" v
+      JOIN "Document" d ON d."id" = v."documentId" AND d."deletedAt" IS NULL AND d."originalTrashedAt" IS NULL
+      JOIN LATERAL (
+        SELECT count(*) AS "total",
+          count(*) FILTER (WHERE a."status" = 'DEAD' AND a."idempotencyKey" LIKE 'embed-chunks:' || v."id" || ':' || md5(${model}) || ':%') AS "dead"
+        FROM "AIJob" a WHERE a."versionId" = v."id" AND a."kind" = 'EMBED'
+      ) n ON true
+      WHERE v."number" = (SELECT max(w."number") FROM "DocumentVersion" w WHERE w."documentId" = v."documentId")
+        AND v."parseState" = 'SUCCEEDED'
+        AND n."dead" < ${EMBED_MAX_JOBS}
+        AND EXISTS (
+          SELECT 1 FROM (
+            SELECT c."id" FROM "DocumentChunk" c WHERE c."versionId" = v."id" ORDER BY c."ordinal" LIMIT ${EMBED_MAX_CHUNKS}
+          ) c WHERE NOT EXISTS (SELECT 1 FROM "ChunkEmbedding" e WHERE e."chunkId" = c."id" AND e."model" = ${model}))
+        AND NOT EXISTS (
+          SELECT 1 FROM "AIJob" a WHERE a."documentId" = d."id" AND a."kind" IN ('PARSE', 'SUMMARIZE', 'EMBED')
+            AND a."status" IN ('QUEUED', 'RUNNING', 'FAILED'))
+      ORDER BY v."createdAt"
+      LIMIT ${CHUNK_BACKFILL_DOCUMENTS}
+      ON CONFLICT ("idempotencyKey") DO NOTHING`;
+    return embeds + organize + chunks;
   }
 
   async resumeClassifications(limit = 50): Promise<number> {

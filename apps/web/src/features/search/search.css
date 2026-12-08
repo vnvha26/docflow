@@ -21,6 +21,10 @@
 .search-more.is-open > svg { transform: rotate(180deg); }
 .search-count { display: inline-grid; place-items: center; min-width: 19px; height: 19px; padding: 0 5px; border-radius: 999px; background: var(--forest); color: var(--lime); font-size: 11px; font-weight: 700; }
 .search-reset { font-size: 13px; color: var(--berry-dark); }
+.search-mode { display: inline-flex; margin-left: auto; padding: 3px; border: 1px solid var(--line); border-radius: 10px; background: #ffffff; }
+.search-mode button { height: 30px; padding: 0 12px; border: 0; border-radius: 7px; background: transparent; color: #2c5a30; font: inherit; font-size: 12.5px; cursor: pointer; }
+.search-mode button:hover { background: var(--mist); }
+.search-mode button.is-active { background: var(--forest); color: var(--lime); font-weight: 650; }
 
 .search-advanced { display: grid; grid-template-columns: 1.3fr 1fr 1fr; gap: 14px 20px; padding: 16px 18px; background: var(--surface); border: 1px solid var(--line); border-top: 3px solid var(--leaf); border-radius: 14px; }
 .search-advanced fieldset { display: flex; flex-direction: column; gap: 9px; min-width: 0; margin: 0; padding: 0; border: 0; }
@@ -55,6 +59,7 @@
 .search-title { font-size: 15px; font-weight: 650; color: var(--forest); overflow-wrap: anywhere; line-height: 1.35; }
 .search-title mark, .search-snippet mark { background: var(--lime); color: var(--forest); border-radius: 3px; padding: 0 1px; }
 .search-badge { flex-shrink: 0; padding: 2px 8px; border-radius: 999px; background: var(--sage); color: var(--leaf-dark); font-size: 11px; font-weight: 650; }
+.search-badge.is-semantic { background: #fdf6c8; color: #6b6410; }
 .search-meta { margin: 0; font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; }
 .search-folder-path { display: inline-flex; align-items: center; gap: 5px; margin: 0; font-size: 12px; color: var(--leaf-dark); overflow-wrap: anywhere; }
 .search-snippet { margin: 4px 0 0; padding: 9px 12px; border-left: 3px solid var(--leaf); border-radius: 0 9px 9px 0; background: var(--paper); font-size: 13px; line-height: 1.6; color: #2b3e2d; overflow-wrap: anywhere; }
@@ -77,6 +82,7 @@
   .search-bar input { font-size: 15px; }
   .search-advanced { grid-template-columns: 1fr; padding: 14px; }
   .search-folder select { max-width: 160px; }
+  .search-mode { margin-left: 0; }
   .search-card { padding: 13px 12px; gap: 10px; }
   .search-card .document-type { width: 34px; height: 40px; font-size: 9px; }
   .search-actions .button-secondary { flex: 1 1 auto; }

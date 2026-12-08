@@ -384,6 +384,22 @@ model FileCopy {
   @@index([versionId])
 }
 
+model ChunkEmbedding {
+  id         String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId     String                @db.Uuid
+  documentId String                @db.Uuid
+  versionId  String                @db.Uuid
+  chunkId    String                @unique @db.Uuid
+  model      String                @db.VarChar(128)
+  inputHash  String                @db.Char(64)
+  embedding  Unsupported("vector")
+  createdAt  DateTime              @default(now()) @db.Timestamptz(3)
+  updatedAt  DateTime              @default(now()) @db.Timestamptz(3)
+
+  @@index([userId, model, documentId])
+  @@index([versionId])
+}
+
 model DocumentSearch {
   documentId         String                   @id @db.Uuid
   userId             String                   @db.Uuid
