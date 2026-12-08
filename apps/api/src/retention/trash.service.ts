@@ -6,6 +6,7 @@ import { lockUserFiles } from '../database/locks';
 import { PrismaService } from '../database/prisma.service';
 import { freeDocumentTitle, freeFolderName } from '../folders/names';
 import { JobQueue } from '../jobs/job-queue.service';
+import { cancelObligations } from '../obligations/obligation-sync';
 
 const DOCUMENT_JOBS: JobKind[] = ['PARSE', 'CLASSIFY', 'EXTRACT', 'SUMMARIZE', 'EMBED'];
 const LIVE = ['UPLOADING', 'AVAILABLE'] as const;
@@ -294,9 +295,7 @@ export class TrashService {
       where: { userId, documentId: { in: documentIds } },
       data: { fields: {}, evidence: {}, summary: null, confirmedFields: Prisma.DbNull, revision: { increment: 1 } },
     });
-    await transaction.obligation.updateMany({
-      where: { userId, documentId: { in: documentIds }, status: { in: ['ACTIVE', 'NEEDS_REVIEW'] } }, data: { status: 'CANCELLED', revision: { increment: 1 } },
-    });
+    await cancelObligations(transaction, userId, { documentIds });
     await transaction.trashItem.deleteMany({ where: { userId, documentId: { in: documentIds } } });
   }
 

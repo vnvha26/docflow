@@ -12,6 +12,7 @@ import { encryptedSize } from '../crypto/file-encryption';
 import { FileVault } from '../crypto/file-vault.service';
 import { fieldError } from '../common/field-error';
 import { lockUserFiles } from '../database/locks';
+import { headline, readFields } from '../extraction/review-fields';
 import { PrismaService } from '../database/prisma.service';
 import { freeDocumentTitle } from '../folders/names';
 import { JobQueue } from '../jobs/job-queue.service';
@@ -57,6 +58,10 @@ const SUMMARY_SELECT = {
     select: { id: true, originalFilename: true, mimeType: true, byteSize: true, parseState: true, parseErrorCode: true, pageCount: true, updatedAt: true },
   },
   summaries: { select: { versionId: true, status: true } },
+  extractedMetadata: {
+    where: { status: { in: ['PENDING', 'CONFIRMED'] } }, orderBy: { createdAt: 'desc' },
+    select: { status: true, typeCode: true, fields: true, confirmedFields: true },
+  },
   fileCopies: { where: { kind: 'ENCRYPTED_COPY', state: { in: ['AVAILABLE', 'DELETE_PENDING'] } }, select: { versionId: true, state: true } },
 } satisfies Prisma.DocumentSelect;
 type SummaryRow = Prisma.DocumentGetPayload<{ select: typeof SUMMARY_SELECT }>;
@@ -76,7 +81,16 @@ function toSummary(row: SummaryRow): DocumentSummary {
     summaryStatus: row.summaries.find((summary) => summary.versionId === version.id)?.status ?? null,
     organizing: row.organizeRequestedAt !== null,
     originalInTrash,
+    ...extraction(row),
   };
+}
+
+function extraction(row: SummaryRow): Pick<DocumentSummary, 'extractionStatus' | 'extractedHeadline'> {
+  const confirmed = row.extractedMetadata.find((item) => item.status === 'CONFIRMED');
+  const pending = row.extractedMetadata.find((item) => item.status === 'PENDING');
+  if (pending) return { extractionStatus: 'PENDING', extractedHeadline: headline(pending.typeCode, readFields(pending.fields)) };
+  if (confirmed) return { extractionStatus: 'CONFIRMED', extractedHeadline: headline(confirmed.typeCode, readFields(confirmed.confirmedFields)) };
+  return { extractionStatus: null, extractedHeadline: null };
 }
 
 const TYPE_MIME: Record<DocumentTypeFilter, readonly string[]> = {
@@ -93,6 +107,10 @@ function versionFilter(filters: DocumentFilters): Prisma.DocumentVersionWhereInp
 function docTypeFilter(docType?: string): Prisma.DocumentWhereInput {
   if (docType === undefined) return {};
   return { typeCode: docType === UNCLASSIFIED ? null : docType };
+}
+
+function reviewFilter(review?: 'pending'): Prisma.DocumentWhereInput {
+  return review === 'pending' ? { extractedMetadata: { some: { status: 'PENDING' } } } : {};
 }
 
 function folderFilter(folder?: string): Prisma.DocumentWhereInput {
@@ -482,7 +500,7 @@ export class DocumentsService {
     const after = cursor ? decodeCursor(cursor, field) : null;
     const rows = await this.prisma.document.findMany({
       where: {
-        userId, deletedAt: null, versions: { some: versionFilter(filters) }, ...folderFilter(filters.folder), ...docTypeFilter(filters.docType),
+        userId, deletedAt: null, versions: { some: versionFilter(filters) }, ...folderFilter(filters.folder), ...docTypeFilter(filters.docType), ...reviewFilter(filters.review),
         ...(after ? afterCursor(field, direction, after) : {}),
       },
       orderBy: [{ [field]: direction }, { id: direction }],

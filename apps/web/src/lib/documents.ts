@@ -20,6 +20,8 @@ export interface DocumentSummary {
   summaryStatus: SummaryStatus | null;
   originalInTrash: boolean;
   organizing: boolean;
+  extractionStatus?: 'PENDING' | 'CONFIRMED' | null;
+  extractedHeadline?: string | null;
 }
 
 export type SummaryStatus = 'PENDING' | 'READY' | 'FAILED';

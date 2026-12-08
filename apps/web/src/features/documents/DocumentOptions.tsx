@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { Icon } from '../../components/Brand';
 import { ApiError, StaleSessionError } from '../../lib/api';
 import { documentsApi, isProcessing } from '../../lib/documents';
@@ -90,6 +91,7 @@ export function DocumentOptions({ document, onChange, onRemove, onRename, onMove
     <div className={`document-menu-body${flipUp ? ' flip-up' : ''}`}>
       <button type="button" className="text-button menu-item" onClick={() => leave(onRename)}>Đổi tên…</button>
       <button type="button" className="text-button menu-item" onClick={() => leave(onMove)}>Chuyển tới…</button>
+      <Link className="text-button menu-item" to={`/review?doc=${document.id}`}>Thông tin & nhắc hạn…</Link>
       {document.originalAvailable && <button type="button" className="text-button menu-item" onClick={download} disabled={downloading}>
         {downloading ? 'Đang tải…' : 'Tải bản gốc'}
       </button>}

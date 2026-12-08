@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { Link, NavLink, useLocation } from 'react-router-dom';
 import { authClient } from '../lib/api';
 import type { User } from '../lib/api';
+import { usePendingReviews } from '../features/review/ReviewPage';
 import { Brand, Icon } from './Brand';
 import './AppShell.css';
 
@@ -11,6 +12,7 @@ export function AppShell({ user, children }: { user: User; children: ReactNode }
   const [error, setError] = useState('');
   const menu = useRef<HTMLDetailsElement>(null);
   const location = useLocation();
+  const pending = usePendingReviews(user);
   const name = user.displayName || user.email.split('@')[0];
   const initials = name.trim().split(/\s+/).slice(-2).map((part) => part[0]).join('').toLocaleUpperCase('vi');
 
@@ -44,8 +46,9 @@ export function AppShell({ user, children }: { user: User; children: ReactNode }
       <div className="header-left"><Brand />
         <nav className="app-nav" aria-label="Chính">
           <NavLink to="/" end><Icon name="folder" size={17} />Tài liệu</NavLink>
+          <NavLink to="/review" aria-label={pending ? `Cần duyệt, ${pending} tài liệu` : 'Cần duyệt'}><Icon name="check" size={17} />Cần duyệt{pending > 0 && <span className="nav-badge">{pending > 99 ? '99+' : pending}</span>}</NavLink>
           <NavLink to="/trash"><Icon name="trash" size={17} />Thùng rác</NavLink>
-          <NavLink to="/account"><Icon name="user" size={17} />Tài khoản</NavLink>
+          <NavLink to="/account" className="nav-account"><Icon name="user" size={17} />Tài khoản</NavLink>
         </nav>
       </div>
       <div className="header-right"><span className="personal-tag"><span /> Không gian cá nhân</span>

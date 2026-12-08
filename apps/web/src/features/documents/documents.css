@@ -158,6 +158,9 @@ button.folder-toggle:hover { background: var(--sage); color: var(--forest); }
 .document-line.tone-waiting { color: var(--amber-dark); }
 .document-line.tone-problem { color: var(--berry); }
 .document-line.tone-muted .status-dot { background: var(--subtle); }
+.extraction-pill { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 99px; background: #fdf1dc; color: var(--amber-dark); font-size: 11px; font-weight: 600; white-space: nowrap; }
+.extraction-pill:hover { background: #fbe4bd; }
+.extraction-headline { color: var(--leaf-dark); font-weight: 550; }
 .spinner-tiny { width: 11px; height: 11px; border: 1.6px solid #d7e6c8; border-top-color: var(--leaf); border-radius: 50%; animation: spin .7s linear infinite; margin: 0; flex-shrink: 0; }
 .document-line .spinner-tiny { width: 9px; height: 9px; border-color: #f1d29c; border-top-color: var(--amber-dark); }
 .document-problem { margin: 7px 0 0; padding: 6px 10px; border-left: 2px solid var(--berry); border-radius: 0 7px 7px 0; background: #fff5e2; font-size: 12px; line-height: 1.55; color: var(--berry); }

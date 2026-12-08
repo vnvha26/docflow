@@ -8,11 +8,12 @@ import { DocumentsModule } from './documents/documents.module';
 import { FoldersModule } from './folders/folders.module';
 import { HealthController } from './health/health.controller';
 import { JobsModule } from './jobs/jobs.module';
+import { ReviewApiModule } from './extraction/review-api.module';
 import { OrganizeApiModule } from './organize/organize-api.module';
 import { TrashModule } from './trash/trash.module';
 
 @Module({
-  imports: [SettingsModule, DatabaseModule, JobsModule, AuthModule, AccountModule, DocumentsModule, FoldersModule, TrashModule, OrganizeApiModule, DocumentTypesApiModule],
+  imports: [SettingsModule, DatabaseModule, JobsModule, AuthModule, AccountModule, DocumentsModule, FoldersModule, TrashModule, OrganizeApiModule, DocumentTypesApiModule, ReviewApiModule],
   controllers: [HealthController],
 })
 export class AppModule {}

@@ -1,8 +1,10 @@
 .header-left { display: flex; align-items: center; gap: 28px; min-width: 0; }
-.app-nav { display: flex; gap: 4px; background: #ffffff14; border: 1px solid #ffffff1f; border-radius: 10px; padding: 4px; }
+.app-nav { display: flex; gap: 4px; min-width: 0; overflow-x: auto; scrollbar-width: none; background: #ffffff14; border: 1px solid #ffffff1f; border-radius: 10px; padding: 4px; }
 .app-nav a { display: flex; align-items: center; gap: 7px; padding: 7px 13px; border-radius: 7px; font-size: 13px; color: #cfe3c4; font-weight: 500; white-space: nowrap; transition: background .15s, color .15s; }
 .app-nav a:hover { color: #ffffff; background: #ffffff12; }
 .app-nav a.active, .app-nav a.active:hover { background: var(--lime); color: var(--forest); font-weight: 600; }
+.nav-badge { display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 99px; background: var(--lime); color: var(--forest); font-size: 10.5px; font-weight: 750; }
+.app-nav a.active .nav-badge { background: var(--forest); color: var(--lime); }
 
 @media (max-width: 760px) {
   .header-left { gap: 12px; }
@@ -10,10 +12,15 @@
   .app-nav a svg { display: none; }
 }
 
+@media (max-width: 560px) {
+  .app-nav .nav-account { display: none; }
+}
+
 @media (max-width: 420px) {
   .account-header { gap: 10px; }
   .account-header .brand > span:last-child { display: none; }
   .header-left { gap: 8px; }
-  .app-nav a { padding: 6px 9px; }
-  .menu-name { display: none; }
+  .app-nav { gap: 2px; padding: 3px; }
+  .app-nav a { padding: 6px 7px; gap: 5px; }
+  .menu-name, .account-menu summary > svg { display: none; }
 }

@@ -913,6 +913,8 @@ export function DocumentsPage({ user }: { user: User }) {
                   <p className={`document-line tone-${statusTone(item)}`}>
                     {isProcessing(item) ? <span className="spinner spinner-tiny" /> : <span className="status-dot" aria-hidden="true" />}
                     {infoLine(item, typeName(types, item.typeCode))}{item.originalDeleting && ' · Đang xóa bản gốc…'}
+                    {item.extractedHeadline && item.extractionStatus === 'CONFIRMED' && <span className="extraction-headline"> · {item.extractedHeadline}</span>}
+                    {item.extractionStatus === 'PENDING' && <> <Link className="extraction-pill" to={`/review?doc=${item.id}`} title="AI đã đọc được thông tin — bấm để kiểm tra và xác nhận">Chờ duyệt</Link></>}
                   </p>
                   {view === ALL && item.folderId && pathLabel(folders, item.folderId) && <button type="button" className="document-folder" onClick={() => select(item.folderId!)}
                     title="Mở thư mục này"><Icon name="folder" size={13} />{pathLabel(folders, item.folderId)}</button>}

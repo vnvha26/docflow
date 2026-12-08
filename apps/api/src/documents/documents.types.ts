@@ -21,6 +21,8 @@ export interface DocumentSummary {
   summaryStatus: SummaryStatus | null;
   originalInTrash: boolean;
   organizing: boolean;
+  extractionStatus: 'PENDING' | 'CONFIRMED' | null;
+  extractedHeadline: string | null;
 }
 
 
@@ -36,6 +38,7 @@ export const UNCLASSIFIED = 'UNCLASSIFIED';
 export interface DocumentFilters {
   type?: DocumentTypeFilter;
   docType?: string;
+  review?: 'pending';
   folder?: string;
   sort?: DocumentSort;
 }
