@@ -24,7 +24,7 @@ import { Candidate, classifyDuplicates, DuplicateCheck, rankCandidates } from '.
 import { detectFileType, IMAGE_MIME_TYPES } from './file-type';
 import {
   DocumentChange, DocumentFilters, DocumentSort, DocumentSummary, DocumentTypeFilter, MAX_UPLOAD_BYTES, RenameResult, StorageUsage,
-  TOO_LARGE_MESSAGE, UNFILED, UploadResult,
+  TOO_LARGE_MESSAGE, UNCLASSIFIED, UNFILED, UploadResult,
 } from './documents.types';
 
 export interface UploadedFile { buffer: Buffer; originalname: string; size: number }
@@ -88,6 +88,11 @@ const TYPE_MIME: Record<DocumentTypeFilter, readonly string[]> = {
 };
 function versionFilter(filters: DocumentFilters): Prisma.DocumentVersionWhereInput {
   return filters.type ? { mimeType: { in: [...TYPE_MIME[filters.type]] } } : {};
+}
+
+function docTypeFilter(docType?: string): Prisma.DocumentWhereInput {
+  if (docType === undefined) return {};
+  return { typeCode: docType === UNCLASSIFIED ? null : docType };
 }
 
 function folderFilter(folder?: string): Prisma.DocumentWhereInput {
@@ -477,7 +482,7 @@ export class DocumentsService {
     const after = cursor ? decodeCursor(cursor, field) : null;
     const rows = await this.prisma.document.findMany({
       where: {
-        userId, deletedAt: null, versions: { some: versionFilter(filters) }, ...folderFilter(filters.folder),
+        userId, deletedAt: null, versions: { some: versionFilter(filters) }, ...folderFilter(filters.folder), ...docTypeFilter(filters.docType),
         ...(after ? afterCursor(field, direction, after) : {}),
       },
       orderBy: [{ [field]: direction }, { id: direction }],

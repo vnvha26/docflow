@@ -64,7 +64,10 @@ export interface ApiConfig {
   ai: AiConfig;
   ocr: OcrConfig;
   organize: OrganizeConfig;
+  extraction: ExtractionConfig;
 }
+
+export interface ExtractionConfig { classifyMin: number }
 
 export interface OrganizeConfig {
   matchMin: number;
@@ -92,6 +95,10 @@ export function readOrganizeConfig(env: NodeJS.ProcessEnv): OrganizeConfig {
     shortlist,
     waitSeconds: positiveNumber(env.ORGANIZE_WAIT_SECONDS, 120, 'ORGANIZE_WAIT_SECONDS'),
   };
+}
+
+export function readExtractionConfig(env: NodeJS.ProcessEnv): ExtractionConfig {
+  return { classifyMin: ratio(env.CLASSIFY_MIN_CONFIDENCE, 0.65, 'CLASSIFY_MIN_CONFIDENCE') };
 }
 
 const KEK_ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
@@ -238,6 +245,7 @@ export function readConfig(env: NodeJS.ProcessEnv): ApiConfig {
     ai: readAiConfig(env),
     ocr: readOcrConfig(env),
     organize: readOrganizeConfig(env),
+    extraction: readExtractionConfig(env),
   };
 }
 

@@ -3,12 +3,18 @@ import { Icon } from '../../components/Brand';
 import { TYPE_FILTERS, typeFilterLabels } from '../../lib/documents';
 import type { DocumentTypeFilter } from '../../lib/documents';
 
-interface Props {
-  value: DocumentTypeFilter | undefined;
-  onChange: (next: DocumentTypeFilter | undefined) => void;
+interface Option<T extends string> { value: T; label: string }
+
+interface FilterMenuProps<T extends string> {
+  name: string;
+  icon: 'file' | 'folder';
+  value: T | undefined;
+  options: readonly Option<T>[];
+  currentLabel: string;
+  onChange: (next: T | undefined) => void;
 }
 
-export function TypeFilterMenu({ value, onChange }: Props) {
+export function FilterMenu<T extends string>({ name, icon, value, options, currentLabel, onChange }: FilterMenuProps<T>) {
   const menu = useRef<HTMLDetailsElement>(null);
 
   useEffect(() => {
@@ -22,22 +28,27 @@ export function TypeFilterMenu({ value, onChange }: Props) {
     return () => { window.removeEventListener('pointerdown', close); window.removeEventListener('keydown', close); };
   }, []);
 
-  function choose(next: DocumentTypeFilter | undefined) {
+  function choose(next: T | undefined) {
     if (menu.current) menu.current.open = false;
     onChange(next);
   }
 
-  const current = value ? typeFilterLabels[value] : 'Tất cả';
   return <details ref={menu} className="type-filter">
-    <summary className={`type-filter-button${value ? ' is-active' : ''}`} aria-label={`Loại tài liệu: ${current}`}>
-      <Icon name="file" size={15} /><span>Loại: <strong>{current}</strong></span><Icon name="chevron" size={15} />
+    <summary className={`type-filter-button${value ? ' is-active' : ''}`} aria-label={`${name}: ${currentLabel}`}>
+      <Icon name={icon} size={15} /><span>{name}: <strong>{currentLabel}</strong></span><Icon name="chevron" size={15} />
     </summary>
-    <div className="type-filter-body" role="menu" aria-label="Loại tài liệu">
-      {[undefined, ...TYPE_FILTERS].map((type) => <button key={type ?? 'all'} type="button" role="menuitemradio"
-        aria-checked={value === type} className="type-filter-option" onClick={() => choose(type)}>
-        <span>{type ? typeFilterLabels[type] : 'Tất cả'}</span>
-        {value === type && <Icon name="check" size={15} />}
+    <div className="type-filter-body" role="menu" aria-label={name}>
+      {[{ value: undefined, label: 'Tất cả' }, ...options].map((option) => <button key={option.value ?? 'all'} type="button" role="menuitemradio"
+        aria-checked={value === option.value} className="type-filter-option" onClick={() => choose(option.value)}>
+        <span>{option.label}</span>
+        {value === option.value && <Icon name="check" size={15} />}
       </button>)}
     </div>
   </details>;
+}
+
+const FILE_OPTIONS = TYPE_FILTERS.map((type) => ({ value: type, label: typeFilterLabels[type] }));
+
+export function TypeFilterMenu({ value, onChange }: { value: DocumentTypeFilter | undefined; onChange: (next: DocumentTypeFilter | undefined) => void }) {
+  return <FilterMenu name="Định dạng" icon="file" value={value} options={FILE_OPTIONS} currentLabel={value ? typeFilterLabels[value] : 'Tất cả'} onChange={onChange} />;
 }

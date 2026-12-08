@@ -31,8 +31,11 @@ export const UNFILED = 'none';
 export const DOCUMENT_SORTS = ['created', 'updated', 'name', 'name-desc'] as const;
 export type DocumentSort = (typeof DOCUMENT_SORTS)[number];
 
+export const UNCLASSIFIED = 'UNCLASSIFIED';
+
 export interface DocumentFilters {
   type?: DocumentTypeFilter;
+  docType?: string;
   folder?: string;
   sort?: DocumentSort;
 }

@@ -93,8 +93,8 @@ button.folder-toggle:hover { background: var(--sage); color: var(--forest); }
 .documents-empty p { margin: 0; max-width: 350px; font-size: 13px; line-height: 1.7; color: var(--muted); }
 .documents-empty .button-secondary { margin-top: 8px; padding: 8px 14px; font-size: 12px; }
 
-.document-filters { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 14px 0 0; }
-.type-filter { position: relative; margin-right: auto; }
+.document-filters { display: flex; align-items: center; gap: 10px 12px; flex-wrap: wrap; margin: 14px 0 0; }
+.type-filter { position: relative; }
 .type-filter-button { list-style: none; cursor: pointer; display: inline-flex; align-items: center; gap: 7px; height: 36px; padding: 0 10px 0 12px; border: 1px solid var(--line); border-radius: 9px; background: #ffffff; color: #2c5a30; font-size: 13px; transition: background .15s, border-color .15s; }
 .type-filter-button::-webkit-details-marker { display: none; }
 .type-filter-button strong { font-weight: 600; color: var(--forest); }
@@ -107,6 +107,7 @@ button.folder-toggle:hover { background: var(--sage); color: var(--forest); }
 .type-filter-option:hover { background: var(--mist); }
 .type-filter-option[aria-checked="true"] { color: var(--forest); font-weight: 600; background: var(--sage); }
 .filter-select { height: 36px; border: 1px solid var(--line); border-radius: 9px; background: #ffffff; color: var(--forest); font-size: 13px; padding: 0 10px; min-width: 175px; }
+.sort-select { margin-left: auto; }
 .document-filters + .document-list, .document-filters + .documents-empty { margin-top: 10px; }
 
 .bulk-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 12px 0 0; padding: 8px 12px; border-radius: 10px; border: 1px solid #b8cda7; background: var(--sage); font-size: 13px; color: var(--forest); position: sticky; top: 76px; z-index: 4; box-shadow: 0 6px 16px #17411b12; }
@@ -366,10 +367,11 @@ body.marquee-active .document-row { cursor: crosshair; }
   .workspace-head { flex-direction: column; align-items: flex-start; gap: 10px; padding-bottom: 14px; }
   .workspace-greeting h1 { font-size: 21px; }
   .document-filters { align-items: stretch; }
-  .type-filter { flex: 1; }
+  .type-filter { flex: 1 1 180px; }
   .type-filter-button { width: 100%; }
   .type-filter-button > span { flex: 1; }
   .filter-select { flex: 1 1 100%; }
+  .sort-select { margin-left: 0; }
   .bulk-bar { top: 68px; }
   .document-list { display: block; margin: 14px -6px 0; }
   .document-list > li { display: flex; flex-wrap: wrap; gap: 6px 12px; padding: 13px 6px; }

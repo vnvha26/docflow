@@ -29,7 +29,7 @@ async function bootstrap(): Promise<void> {
   app.use(cookieParser());
   app.use((request: Request, response: Response, next: NextFunction) => {
     response.setHeader('X-Content-Type-Options', 'nosniff');
-    if (/^\/api\/(auth|account|documents|folders|trash|organize)(\/|$)/.test(request.path)) response.setHeader('Cache-Control', 'no-store');
+    if (/^\/api\/(auth|account|documents|document-types|folders|trash|organize)(\/|$)/.test(request.path)) response.setHeader('Cache-Control', 'no-store');
     next();
   });
   app.useGlobalPipes(new ValidationPipe({

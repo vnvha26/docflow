@@ -18,7 +18,7 @@ before(async () => {
   db = new PGlite({ extensions: { vector } });
   const dirs = (await readdir(MIGRATIONS, { withFileTypes: true }))
     .filter((d) => d.isDirectory()).map((d) => d.name).sort();
-  assert.equal(dirs.length, 17);
+  assert.equal(dirs.length, 18);
   for (const dir of dirs) await db.exec(await readFile(new URL(`${dir}/migration.sql`, MIGRATIONS), 'utf8'));
   await db.exec(`INSERT INTO "DocumentType" ("code","name","pathTemplate","fieldSchema")
                  VALUES ('RENTAL_CONTRACT','Hợp đồng thuê nhà','Hợp đồng/Thuê nhà/{year}','{"type":"object"}')`);
@@ -588,4 +588,46 @@ test('organize: a suggestion points at one target, auto moves are recorded, and 
   await db.query(`DELETE FROM "Folder" WHERE "id" = $1`, [folder]).catch(() => undefined);
   await db.query(`DELETE FROM "User" WHERE "id" = $1`, [a.user]);
   assert.equal((await one(`SELECT count(*)::int AS n FROM "FolderSuggestion"`)).n, 0, 'suggestions go with their owner');
+});
+
+test('document types: codes are upper-case identifiers, names are not blank, field schemas are objects and rules are arrays', async () => {
+  const insert = `INSERT INTO "DocumentType" ("code","name","pathTemplate","fieldSchema","obligationRules","schemaVersion") VALUES ($1,$2,'Khác',$3,$4,$5)`;
+  const row = (patch = {}) => {
+    const value = { code: 'UTILITY_BILL', name: 'Hóa đơn tiện ích', fieldSchema: '{"version":1,"fields":[]}', rules: '[]', schemaVersion: 1, ...patch };
+    return [value.code, value.name, value.fieldSchema, value.rules, value.schemaVersion];
+  };
+  await rejects(insert, row({ code: 'utility_bill' }), 'DocumentType_code_check');
+  await rejects(insert, row({ code: 'X' }), 'DocumentType_code_check');
+  await rejects(insert, row({ name: '  ' }), 'DocumentType_name_check');
+  await rejects(insert, row({ fieldSchema: '[]' }), 'DocumentType_json_check');
+  await rejects(insert, row({ rules: '{}' }), 'DocumentType_json_check');
+  await rejects(insert, row({ schemaVersion: 0 }), 'DocumentType_schemaVersion_check');
+  await db.query(insert, row());
+});
+
+test('extracted metadata: confidence is a ratio, CONFIRMED carries its date and fields, JSON is an object, one pending per version and one confirmed per document', async () => {
+  const a = await seedUser('a');
+  const insert = `INSERT INTO "ExtractedMetadata" ("userId","documentId","versionId","status","typeCode","confidence","fields","evidence","confirmedFields","modelId","promptVersion","schemaVersion","confirmedAt","revision")
+                  VALUES ($1,$2,$3,$4,'RENTAL_CONTRACT',$5,$6,$7,$8,'qwen3.5:9b','e1',$9,$10,$11)`;
+  const row = (patch = {}) => {
+    const value = { status: 'PENDING', confidence: 0.8, fields: '{}', evidence: '{}', confirmedFields: null, schemaVersion: 1, confirmedAt: null, revision: 1, ...patch };
+    return [a.user, a.doc, a.version, value.status, value.confidence, value.fields, value.evidence, value.confirmedFields, value.schemaVersion, value.confirmedAt, value.revision];
+  };
+  await rejects(insert, row({ confidence: 1.5 }), 'ExtractedMetadata_confidence_check');
+  await rejects(insert, row({ confidence: -0.1 }), 'ExtractedMetadata_confidence_check');
+  await rejects(insert, row({ confirmedAt: new Date() }), 'ExtractedMetadata_confirmed_check');
+  await rejects(insert, row({ status: 'SUPERSEDED', confirmedAt: new Date() }), 'ExtractedMetadata_confirmed_check');
+  await rejects(insert, row({ fields: '[]' }), 'ExtractedMetadata_json_check');
+  await rejects(insert, row({ evidence: '"x"' }), 'ExtractedMetadata_json_check');
+  await rejects(insert, row({ schemaVersion: 0 }), 'ExtractedMetadata_schemaVersion_check');
+  await rejects(insert, row({ revision: 0 }), 'ExtractedMetadata_revision_check');
+  await db.query(insert, row({ confidence: null }));
+  await rejects(insert, row(), 'ExtractedMetadata_one_pending_per_version_key');
+  await db.query(insert, row({ status: 'REJECTED' }));
+  await db.query(insert, row({ status: 'REJECTED' }));
+  await rejects(insert, row({ status: 'CONFIRMED', confirmedAt: new Date() }), 'ExtractedMetadata_confirmed_check');
+  await rejects(insert, row({ status: 'CONFIRMED', confirmedAt: new Date(), confirmedFields: '{}' }), 'ExtractedMetadata_one_confirmed_per_document_key');
+  await rejects(`UPDATE "ExtractedMetadata" SET "status" = 'SUPERSEDED' WHERE "id" = $1`, [a.meta], 'ExtractedMetadata_confirmed_check');
+  await db.query(`UPDATE "ExtractedMetadata" SET "status" = 'SUPERSEDED', "confirmedAt" = NULL, "confirmedFields" = NULL WHERE "id" = $1`, [a.meta]);
+  await db.query(insert, row({ status: 'CONFIRMED', confirmedAt: new Date(), confirmedFields: '{"monthlyRent":8000000}' }));
 });
