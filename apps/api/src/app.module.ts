@@ -9,11 +9,12 @@ import { FoldersModule } from './folders/folders.module';
 import { HealthController } from './health/health.controller';
 import { JobsModule } from './jobs/jobs.module';
 import { ReviewApiModule } from './extraction/review-api.module';
+import { SearchApiModule } from './search/search-api.module';
 import { OrganizeApiModule } from './organize/organize-api.module';
 import { TrashModule } from './trash/trash.module';
 
 @Module({
-  imports: [SettingsModule, DatabaseModule, JobsModule, AuthModule, AccountModule, DocumentsModule, FoldersModule, TrashModule, OrganizeApiModule, DocumentTypesApiModule, ReviewApiModule],
+  imports: [SettingsModule, DatabaseModule, JobsModule, AuthModule, AccountModule, DocumentsModule, FoldersModule, TrashModule, OrganizeApiModule, DocumentTypesApiModule, ReviewApiModule, SearchApiModule],
   controllers: [HealthController],
 })
 export class AppModule {}

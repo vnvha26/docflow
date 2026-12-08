@@ -2228,6 +2228,118 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
     assert.equal(await db.folderSuggestion.count({ where: { documentId: trashedPending, status: 'PENDING' } }), 0, 'trashing closes pending suggestions');
   });
 
+  test('F1/F2 search: accent-insensitive keywords over title, confirmed fields and text; filters, folders, paging; per user and trash-aware', async () => {
+    const owner = await createUser('search-owner');
+    const stranger = await createUser('search-other');
+    const marker = `zq${randomUUID().slice(0, 8)}`;
+    const search = (params, user = owner) => request(`/api/search?${new URLSearchParams(params)}`, { token: user.token });
+    const ids = (response) => response.body.items.map((item) => item.document.id);
+    const bill = (await upload(owner, { name: 'tien-dien.txt', data: text(`HÓA ĐƠN TIỀN ĐIỆN C-SEARCH tháng 10/2026.\nTổng tiền thanh toán: 523.000 VNĐ. ${marker}\n`) })).body.document;
+    const note = (await upload(owner, { name: 'ghi-chu.txt', data: text(`Biên bản đặt cọc căn hộ số 12, mã khách hàng PD0123456. Tiền cọc hoàn trả trong 15 ngày. ${marker}\n`) })).body.document;
+    const foreign = (await upload(stranger, { name: 'nguoi-khac.txt', data: text(`Biên bản đặt cọc của người khác, mã PD0123999. ${marker}\n`) })).body.document;
+    for (const [user, doc] of [[owner, bill], [owner, note], [stranger, foreign]]) assert.equal((await parsed(user, doc.id, 30_000)).status, 'SUCCEEDED');
+
+    const pendingOf = () => db.extractedMetadata.findFirst({ where: { documentId: bill.id, status: 'PENDING' } });
+    await eventually(async () => Boolean(await pendingOf()), 'the bill should wait for review', 20_000);
+    const pending = await pendingOf();
+    const confirmed = await request(`/api/documents/${bill.id}/extraction/confirm`, {
+      method: 'POST', token: owner.token,
+      body: { metadataId: pending.id, expectedRevision: pending.revision.toString(), typeCode: 'UTILITY_BILL',
+        fields: { ...pending.fields, providerName: 'Điện lực Hoàn Kiếm', dueDate: '2027-02-10', totalAmount: 750000 } },
+    });
+    assert.equal(confirmed.status, 200);
+    const [row] = await db.$queryRaw`SELECT "counterparty", "minAmount"::float8 AS "minAmount", "currency" FROM "DocumentSearch" WHERE "documentId" = ${bill.id}::uuid`;
+    assert.equal(row.counterparty, 'Điện lực Hoàn Kiếm');
+    assert.equal(Number(row.minAmount), 750000);
+    assert.equal(row.currency, 'VND');
+
+    const plain = await search({ q: 'dat coc' });
+    assert.equal(plain.status, 200);
+    assert.equal(plain.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(ids(plain), [note.id]);
+    const hit = plain.body.items[0];
+    assert.equal(hit.match.source, 'chunk');
+    assert.ok(hit.match.chunkId);
+    assert.deepEqual(hit.match.highlights.map(([a, b]) => hit.match.snippet.slice(a, b)), ['đặt', 'cọc', 'cọc']);
+    assert.deepEqual(hit.matchedBy, ['keyword']);
+    assertPrivate(plain.body);
+    assert.deepEqual(ids(await search({ q: 'ĐẶT CỌC' })), [note.id]);
+    assert.deepEqual(ids(await search({ q: 'đặt cọc' }, stranger)), [foreign.id], 'each user only sees their own documents');
+    assert.deepEqual(ids(await search({ q: 'pd0123' })), [note.id], 'the last word matches as a prefix');
+    const party = await search({ q: 'dien luc hoan kiem' });
+    assert.deepEqual(ids(party), [bill.id]);
+    assert.equal(party.body.items[0].match.source, 'fields');
+    assert.ok(party.body.items[0].match.snippet.includes('Điện lực Hoàn Kiếm'));
+    const titled = await search({ q: 'tien dien' });
+    assert.equal(ids(titled)[0], bill.id, 'a title match ranks first');
+    assert.equal(titled.body.items[0].titleHighlights.length, 2);
+    assert.equal((await request('/api/search?q=x')).status, 401);
+
+    const only = async (params, expected, message) => assert.deepEqual(ids(await search({ q: marker, ...params })).sort(), [...expected].sort(), message);
+    await only({}, [bill.id, note.id]);
+    await only({ docType: 'UTILITY_BILL' }, [bill.id]);
+    await only({ amountMin: '700000' }, [bill.id]);
+    await only({ amountMin: '800000' }, []);
+    await only({ amountMax: '700000' }, []);
+    await only({ currency: 'USD' }, []);
+    await only({ dateFrom: '2027-02-01', dateTo: '2027-02-28' }, [bill.id], 'business dates are the confirmed due/start/end dates');
+    await only({ dateFrom: '2027-03-01' }, []);
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date());
+    await only({ dateFrom: today, dateTo: today, dateScope: 'uploaded' }, [bill.id, note.id]);
+    await only({ counterparty: 'HOAN KIEM' }, [bill.id]);
+    await only({ fileType: 'pdf' }, []);
+    await only({ fileType: 'txt' }, [bill.id, note.id]);
+    const unfiltered = await search({ docType: 'UTILITY_BILL' });
+    assert.deepEqual(ids(unfiltered), [bill.id], 'filters work without a keyword');
+
+    const folder = async (name, parentId = null) => (await request('/api/folders', { method: 'POST', token: owner.token, body: { name, parentId } })).body.folder.id;
+    const parent = await folder(`Nhà ${marker}`);
+    const child = await folder('Đặt cọc', parent);
+    assert.equal((await request(`/api/documents/${note.id}`, { method: 'PATCH', token: owner.token, body: { folderId: child } })).status, 200);
+    await only({ folderId: parent }, [note.id], 'a folder includes its subfolders');
+    await only({ folderId: 'none' }, [bill.id]);
+    const otherFolder = (await request('/api/folders', { method: 'POST', token: stranger.token, body: { name: 'Riêng' } })).body.folder.id;
+    await only({ folderId: otherFolder }, [], 'another user folder finds nothing');
+
+    for (const [params, field] of [
+      [{ dateFrom: '2027-02-10', dateTo: '2027-02-01' }, 'dateTo'], [{ amountMin: '10', amountMax: '5' }, 'amountMax'], [{ amountMin: '-1' }, 'amountMin'],
+      [{ q: 'x'.repeat(301) }, 'q'], [{ cursor: 'bm90LWEtY3Vyc29y' }, 'cursor'], [{ fileType: 'exe' }, 'fileType'], [{ folderId: 'abc' }, 'folderId'],
+    ]) {
+      const bad = await search(params);
+      assert.equal(bad.status, 400, JSON.stringify(params));
+      assert.ok(bad.body.fieldErrors?.[field], `${field} error for ${JSON.stringify(params)}`);
+    }
+
+    const first = await search({ q: marker, limit: '1' });
+    assert.equal(first.body.totalHint, 2);
+    assert.ok(first.body.nextCursor);
+    const second = await search({ q: marker, limit: '1', cursor: first.body.nextCursor });
+    assert.equal(second.body.nextCursor, null);
+    assert.deepEqual([...ids(first), ...ids(second)].sort(), [bill.id, note.id].sort());
+    assert.equal((await search({ q: 'khac', limit: '1', cursor: first.body.nextCursor })).status, 400, 'a cursor belongs to its own query');
+    const newest = await search({ limit: '1' });
+    assert.equal(ids(newest)[0], note.id);
+    assert.ok(ids(await search({ limit: '1', cursor: newest.body.nextCursor })).includes(bill.id));
+
+    assert.equal((await request(`/api/documents/${note.id}/original`, { method: 'DELETE', token: owner.token })).status, 202);
+    assert.deepEqual(ids(await search({ q: 'pd0123' })), [], 'text of an original in the trash is not searched');
+    assert.deepEqual(ids(await search({ q: 'ghi chu' })), [note.id], 'the document itself is still found by name');
+    const original = (await request('/api/trash', { token: owner.token })).body.items.find((entry) => entry.kind === 'ORIGINAL' && entry.documentId === note.id);
+    assert.equal((await request(`/api/trash/${original.id}/restore`, { method: 'POST', token: owner.token })).status, 200);
+    assert.deepEqual(ids(await search({ q: 'pd0123' })), [note.id]);
+
+    assert.equal((await request(`/api/documents/${bill.id}`, { method: 'DELETE', token: owner.token })).status, 204);
+    assert.deepEqual(ids(await search({ q: 'hoan kiem' })), [], 'documents in the trash are not searched');
+    const binned = (await request('/api/trash', { token: owner.token })).body.items.find((entry) => entry.documentId === bill.id && entry.kind !== 'ORIGINAL');
+    assert.equal((await request(`/api/trash/${binned.id}/restore`, { method: 'POST', token: owner.token })).status, 200);
+    assert.deepEqual(ids(await search({ q: 'hoan kiem' })), [bill.id]);
+
+    assert.equal((await request(`/api/documents/${note.id}`, { method: 'PATCH', token: owner.token, body: { title: 'Hợp đồng gửi xe' } })).status, 200);
+    assert.deepEqual(ids(await search({ q: 'gui xe' })), [note.id], 'renaming updates the index at once');
+    await db.$executeRaw`DELETE FROM "DocumentSearch" WHERE "documentId" = ${note.id}::uuid`;
+    await eventually(async () => (await db.$queryRaw`SELECT 1 FROM "DocumentSearch" WHERE "documentId" = ${note.id}::uuid`).length === 1, 'maintenance rebuilds a missing index row');
+  });
+
   test('listing is per user, newest first, with cursor pagination', async () => {
     const ids = [];
     for (let index = 0; index < 3; index++) {

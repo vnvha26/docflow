@@ -1,0 +1,295 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { FormEvent } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { Icon } from '../../components/Brand';
+import type { User } from '../../lib/api';
+import { docTypeLabel, docTypeOptions, documentTypesApi, typeName } from '../../lib/document-types';
+import type { DocumentTypeInfo } from '../../lib/document-types';
+import { TYPE_FILTERS, canViewOriginal, fileBadgeKind, fileBadgeText, infoLine, typeFilterLabels } from '../../lib/documents';
+import type { DocumentSummary, DocumentTypeFilter } from '../../lib/documents';
+import { flattenTree, foldersApi, pathLabel, UNFILED } from '../../lib/folders';
+import type { Folder } from '../../lib/folders';
+import {
+  MAX_COUNTERPARTY, MAX_QUERY, advancedCount, clearFilters, hasFilters, localToday, pageText, paramsFromState, presetLabels, presetRange,
+  searchApi, sourceLabels, splitHighlights, stateFromParams, toRequest,
+} from '../../lib/search';
+import type { DatePreset, Range, SearchItem, SearchResult, SearchState } from '../../lib/search';
+import { FilterMenu } from '../documents/TypeFilterMenu';
+import { openOriginal } from '../documents/original-file';
+import { SummaryDialog } from '../documents/SummaryDialog';
+import '../documents/documents.css';
+import './search.css';
+
+const TYPING_DELAY = 350;
+const PRESETS: DatePreset[] = ['next30', 'month', 'year'];
+const message = (failure: unknown, fallback: string) => (failure instanceof Error && failure.message ? failure.message : fallback);
+
+function Marked({ text, ranges }: { text: string; ranges: readonly Range[] }) {
+  return <>{splitHighlights(text, ranges).map((part, index) => (part.mark ? <mark key={index}>{part.text}</mark> : <span key={index}>{part.text}</span>))}</>;
+}
+
+type Advanced = Pick<SearchState, 'dateFrom' | 'dateTo' | 'dateScope' | 'amountMin' | 'amountMax' | 'currency' | 'counterparty' | 'fileType'>;
+const advancedOf = (state: SearchState): Advanced => ({
+  dateFrom: state.dateFrom, dateTo: state.dateTo, dateScope: state.dateScope, amountMin: state.amountMin, amountMax: state.amountMax,
+  currency: state.currency, counterparty: state.counterparty, fileType: state.fileType,
+});
+
+export function SearchPage({ user }: { user: User }) {
+  const [params, setParams] = useSearchParams();
+  const state = useMemo(() => stateFromParams(params), [params]);
+  const request = useMemo(() => toRequest(state), [state]);
+  const requestKey = request.params.toString();
+  const [text, setText] = useState(state.q);
+  const [panel, setPanel] = useState(() => advancedCount(state) > 0 || Object.keys(request.errors).length > 0);
+  const [advanced, setAdvanced] = useState<Advanced>(() => advancedOf(state));
+  const [types, setTypes] = useState<DocumentTypeInfo[]>([]);
+  const [folders, setFolders] = useState<Folder[]>([]);
+  const [result, setResult] = useState<SearchResult | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [more, setMore] = useState(false);
+  const [error, setError] = useState('');
+  const [summaryOf, setSummaryOf] = useState<DocumentSummary | null>(null);
+  const [opening, setOpening] = useState<string | null>(null);
+  const input = useRef<HTMLInputElement>(null);
+  const ticket = useRef(0);
+
+  useEffect(() => { input.current?.focus(); }, []);
+  useEffect(() => {
+    const previous = document.title;
+    document.title = 'Tìm kiếm — DocFlow';
+    return () => { document.title = previous; };
+  }, []);
+  useEffect(() => { setText(state.q); }, [state.q]);
+  useEffect(() => { setAdvanced(advancedOf(state)); }, [state]);
+
+  useEffect(() => {
+    let active = true;
+    documentTypesApi.list(user.id).then((list) => { if (active) setTypes(list); }).catch(() => undefined);
+    foldersApi.tree().then((tree) => { if (active) setFolders(tree.folders); }).catch(() => undefined);
+    return () => { active = false; };
+  }, [user.id]);
+
+  const update = useCallback((patch: Partial<SearchState>) => {
+    setParams(paramsFromState({ ...stateFromParams(params), ...patch }), { replace: true });
+  }, [params, setParams]);
+
+  useEffect(() => {
+    if (text.trim() === state.q) return;
+    const timer = window.setTimeout(() => update({ q: text.trim() }), TYPING_DELAY);
+    return () => window.clearTimeout(timer);
+  }, [text, state.q, update]);
+
+  const hasValidationErrors = Object.keys(request.errors).length > 0;
+
+  useEffect(() => {
+    if (hasValidationErrors) {
+      setLoading(false);
+      setPanel(true);
+      return;
+    }
+    const mine = ++ticket.current;
+    setLoading(true);
+    setError('');
+    searchApi.search(user.id, new URLSearchParams(requestKey))
+      .then((next) => { if (mine === ticket.current) setResult(next); })
+      .catch((failure) => { if (mine === ticket.current) setError(message(failure, 'Chưa tìm được lúc này. Vui lòng thử lại.')); })
+      .finally(() => { if (mine === ticket.current) setLoading(false); });
+  }, [requestKey, hasValidationErrors, user.id]);
+
+  async function loadMore() {
+    if (!result?.nextCursor) return;
+    const mine = ticket.current;
+    setMore(true);
+    try {
+      const next = await searchApi.search(user.id, new URLSearchParams(requestKey), result.nextCursor);
+      if (mine === ticket.current) setResult({ ...next, items: [...result.items, ...next.items.filter((item) => !result.items.some((seen) => seen.document.id === item.document.id))] });
+    } catch (failure) {
+      setError(message(failure, 'Chưa tải thêm được kết quả.'));
+    } finally {
+      setMore(false);
+    }
+  }
+
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    update({ q: text.trim() });
+  }
+
+  function applyAdvanced(event?: FormEvent) {
+    event?.preventDefault();
+    update(advanced);
+  }
+
+  function preset(kind: DatePreset) {
+    const range = presetRange(kind, localToday());
+    setAdvanced((current) => ({ ...current, ...range }));
+    update({ ...advanced, ...range });
+  }
+
+  function resetFilters() {
+    setParams(paramsFromState(clearFilters(state)), { replace: true });
+  }
+
+  async function view(item: DocumentSummary) {
+    setOpening(item.id);
+    try { await openOriginal(item, 'view'); }
+    catch (failure) { setError(message(failure, 'Chưa mở được bản gốc.')); }
+    finally { setOpening(null); }
+  }
+
+  const folderRows = flattenTree(folders);
+  const typeOptions = docTypeOptions(types);
+  const filterCount = advancedCount(state);
+  const searching = state.q !== '';
+  const filtered = hasFilters(state);
+  const items = result?.items ?? [];
+  const fieldError = (key: keyof SearchState) => request.errors[key] && <small className="search-field-error" role="alert">{request.errors[key]}</small>;
+
+  return <section className="search-page">
+    <header className="search-head">
+      <div>
+        <h1>Tìm kiếm</h1>
+        <p>Gõ có dấu hay không dấu đều được — tìm trong tên, thông tin đã xác nhận, tóm tắt và nội dung tài liệu.</p>
+      </div>
+    </header>
+
+    <form className="search-bar" role="search" onSubmit={submit}>
+      <Icon name="search" size={19} />
+      <input ref={input} type="search" value={text} maxLength={MAX_QUERY} onChange={(event) => setText(event.target.value)}
+        placeholder="Ví dụ: tiền điện tháng 10, đặt cọc, mã khách hàng PD01…" aria-label="Từ khóa tìm kiếm" enterKeyHint="search" />
+      {text && <button type="button" className="search-clear" onClick={() => { setText(''); update({ q: '' }); input.current?.focus(); }} aria-label="Xóa từ khóa"><Icon name="close" size={16} /></button>}
+      {loading && <span className="spinner spinner-tiny" aria-label="Đang tìm" />}
+    </form>
+
+    <div className="search-filters">
+      <FilterMenu name="Loại tài liệu" icon="file" value={state.docType || undefined} options={typeOptions}
+        currentLabel={docTypeLabel(types, state.docType || undefined)} onChange={(next) => update({ docType: next ?? '' })} />
+      <label className={`search-folder${state.folderId ? ' is-active' : ''}`}>
+        <Icon name="folder" size={15} />
+        <span className="sr-only">Thư mục</span>
+        <select value={state.folderId} onChange={(event) => update({ folderId: event.target.value })} aria-label="Thư mục (gồm cả thư mục con)">
+          <option value="">Mọi thư mục</option>
+          <option value={UNFILED}>Chưa phân loại</option>
+          {folderRows.map((row) => <option key={row.folder.id} value={row.folder.id}>{`${'  '.repeat(row.depth)}${row.folder.name}`}</option>)}
+        </select>
+      </label>
+      <button type="button" className={`search-more${panel ? ' is-open' : ''}${filterCount ? ' is-active' : ''}`} aria-expanded={panel} aria-controls="search-advanced"
+        onClick={() => setPanel((open) => !open)}>
+        Bộ lọc khác{filterCount > 0 && <span className="search-count">{filterCount}</span>}<Icon name="chevron" size={15} />
+      </button>
+      {filtered && <button type="button" className="text-button search-reset" onClick={resetFilters}>Bỏ lọc</button>}
+    </div>
+
+    {panel && <form id="search-advanced" className="search-advanced" onSubmit={applyAdvanced} noValidate>
+      <fieldset>
+        <legend>Khoảng ngày</legend>
+        <div className="search-presets">
+          {PRESETS.map((kind) => <button key={kind} type="button" className="search-chip" onClick={() => preset(kind)}>{presetLabels[kind]}</button>)}
+        </div>
+        <div className="search-pair">
+          <label>Từ ngày<input type="date" value={advanced.dateFrom} onChange={(event) => setAdvanced({ ...advanced, dateFrom: event.target.value })} /></label>
+          <label>Đến ngày<input type="date" value={advanced.dateTo} onChange={(event) => setAdvanced({ ...advanced, dateTo: event.target.value })} /></label>
+        </div>
+        {fieldError('dateTo')}
+        <div className="search-scope" role="radiogroup" aria-label="Loại ngày">
+          {([['business', 'Ngày trên giấy tờ (hạn, hết hạn…)'], ['uploaded', 'Ngày tải lên']] as const).map(([value, label]) => <label key={value}>
+            <input type="radio" name="dateScope" checked={advanced.dateScope === value} onChange={() => setAdvanced({ ...advanced, dateScope: value })} />{label}
+          </label>)}
+        </div>
+      </fieldset>
+      <fieldset>
+        <legend>Số tiền</legend>
+        <div className="search-pair">
+          <label>Từ<input inputMode="decimal" value={advanced.amountMin} placeholder="500.000" onChange={(event) => setAdvanced({ ...advanced, amountMin: event.target.value })} /></label>
+          <label>Đến<input inputMode="decimal" value={advanced.amountMax} placeholder="2.000.000" onChange={(event) => setAdvanced({ ...advanced, amountMax: event.target.value })} /></label>
+        </div>
+        {fieldError('amountMin')}{fieldError('amountMax')}
+        <label>Tiền tệ
+          <select value={advanced.currency} onChange={(event) => setAdvanced({ ...advanced, currency: event.target.value as Advanced['currency'] })}>
+            <option value="">Tất cả</option><option value="VND">VND</option><option value="USD">USD</option>
+          </select>
+        </label>
+      </fieldset>
+      <fieldset>
+        <legend>Khác</legend>
+        <label>Bên liên quan<input value={advanced.counterparty} maxLength={MAX_COUNTERPARTY} placeholder="EVN, chủ nhà, cửa hàng…"
+          onChange={(event) => setAdvanced({ ...advanced, counterparty: event.target.value })} /></label>
+        <label>Định dạng
+          <select value={advanced.fileType} onChange={(event) => setAdvanced({ ...advanced, fileType: event.target.value as DocumentTypeFilter | '' })}>
+            <option value="">Tất cả</option>
+            {TYPE_FILTERS.map((type) => <option key={type} value={type}>{typeFilterLabels[type]}</option>)}
+          </select>
+        </label>
+      </fieldset>
+      <div className="search-advanced-actions">
+        <button type="submit" className="button-secondary search-apply">Áp dụng</button>
+      </div>
+    </form>}
+
+    <div className="search-summary" aria-live="polite">
+      {error && <p className="search-error" role="alert">{error}</p>}
+      {!error && hasValidationErrors && !panel && <p className="search-error" role="alert">Kiểm tra lại các bộ lọc chưa hợp lệ trong “Bộ lọc khác”.</p>}
+      {result?.semanticDegraded && <p className="search-degraded">Tìm theo ý nghĩa tạm thời chưa sẵn sàng — đang hiển thị kết quả theo từ khóa.</p>}
+      {!error && result && <p>{searching
+        ? (items.length ? `${result.totalHint ?? items.length} kết quả cho “${state.q}”` : `Không tìm thấy tài liệu nào cho “${state.q}”.`)
+        : filtered ? (items.length ? 'Tài liệu khớp bộ lọc, mới nhất trước' : 'Không có tài liệu nào khớp bộ lọc.') : 'Tài liệu mới tải lên'}</p>}
+      {!error && result && !items.length && (searching || filtered) && <p className="search-hint">Thử bỏ bớt bộ lọc, gõ ít từ hơn hoặc dùng từ khác.</p>}
+    </div>
+
+    {loading && !result && !error && <div className="search-skeleton" aria-hidden="true"><span /><span /><span /></div>}
+    <ol className="search-results">
+      {items.map((item) => <SearchCard key={item.document.id} item={item} types={types} folders={folders} opening={opening === item.document.id}
+        onOpen={() => void view(item.document)} onSummary={() => setSummaryOf(item.document)} />)}
+    </ol>
+    {result?.nextCursor && <button type="button" className="button-secondary search-load" onClick={() => void loadMore()} disabled={more}>
+      {more ? 'Đang tải…' : 'Xem thêm kết quả'}
+    </button>}
+    {summaryOf && <SummaryDialog key={summaryOf.id} document={summaryOf} userId={user.id} onClose={() => setSummaryOf(null)} />}
+  </section>;
+}
+
+interface CardProps {
+  item: SearchItem;
+  types: readonly DocumentTypeInfo[];
+  folders: readonly Folder[];
+  opening: boolean;
+  onOpen: () => void;
+  onSummary: () => void;
+}
+
+function SearchCard({ item, types, folders, opening, onOpen, onSummary }: CardProps) {
+  const { document, match } = item;
+  const folder = document.folderId ? pathLabel([...folders], document.folderId) : '';
+  const viewable = canViewOriginal(document);
+  const page = match ? pageText(match) : null;
+  return <li className="search-card">
+    <span className={`document-type type-${fileBadgeKind(document)}`} aria-hidden="true">{fileBadgeText(document)}</span>
+    <div className="search-card-body">
+      <div className="search-card-title">
+        {viewable
+          ? <button type="button" className="search-title file-open" onClick={onOpen} disabled={opening} title="Bấm để xem bản gốc">
+            <Marked text={document.title} ranges={item.titleHighlights} />{opening && <em> · đang mở…</em>}
+          </button>
+          : <strong className="search-title"><Marked text={document.title} ranges={item.titleHighlights} /></strong>}
+        {item.matchedBy.length > 0 && <span className="search-badge">Khớp từ khóa</span>}
+      </div>
+      <p className="search-meta">
+        {infoLine(document, typeName(types, document.typeCode))}
+        {document.extractedHeadline && document.extractionStatus === 'CONFIRMED' && <span className="extraction-headline"> · {document.extractedHeadline}</span>}
+        {document.extractionStatus === 'PENDING' && <> <Link className="extraction-pill" to={`/review?doc=${document.id}`}>Chờ duyệt</Link></>}
+      </p>
+      {folder && <p className="search-folder-path"><Icon name="folder" size={13} />{folder}</p>}
+      {match && <blockquote className="search-snippet">
+        <span className="search-source">{sourceLabels[match.source]}{page ? ` · ${page}` : ''}</span>
+        <Marked text={match.snippet} ranges={match.highlights} />
+      </blockquote>}
+      <div className="search-actions">
+        {viewable && <button type="button" className="button-secondary" onClick={onOpen} disabled={opening}><Icon name="eye" size={15} />Mở bản gốc</button>}
+        <button type="button" className="button-secondary" onClick={onSummary}><Icon name="summary" size={15} />Xem tóm tắt</button>
+        {match?.chunkId
+          ? <Link className="button-secondary" to={`/review?doc=${document.id}&chunk=${match.chunkId}`}><Icon name="file" size={15} />Xem đúng đoạn</Link>
+          : <Link className="button-secondary" to={`/review?doc=${document.id}`}><Icon name="file" size={15} />Thông tin & nhắc hạn</Link>}
+      </div>
+    </div>
+  </li>;
+}

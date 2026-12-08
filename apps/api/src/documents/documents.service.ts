@@ -20,6 +20,7 @@ import { queueEmbed } from '../organize/embed.service';
 import { renderDocxHtml } from '../parsing/text-extract';
 import { ParserFailedError, UnsupportedDocumentError } from '../parsing/text';
 import { ObjectStorage, storageKey } from '../storage/object-storage';
+import { refreshSearch } from '../search/search-index';
 import { cleanTitle, downloadName, sanitizeFileName, titleFromFileName } from './file-name';
 import { Candidate, classifyDuplicates, DuplicateCheck, rankCandidates } from './duplicates';
 import { detectFileType, IMAGE_MIME_TYPES } from './file-type';
@@ -51,7 +52,7 @@ interface Reserved {
 interface Blocked { conflict: DuplicateCheck; documentId: string; retryVersionId: string | null }
 type Plan = Blocked | Reserved;
 export interface UploadDecision { mode: 'new' | 'supplement'; targetId?: string }
-const SUMMARY_SELECT = {
+export const SUMMARY_SELECT = {
   id: true, title: true, createdAt: true, updatedAt: true, typeCode: true, folderId: true, originalTrashedAt: true, organizeRequestedAt: true,
   versions: {
     orderBy: { number: 'desc' }, take: 1,
@@ -66,7 +67,7 @@ const SUMMARY_SELECT = {
 } satisfies Prisma.DocumentSelect;
 type SummaryRow = Prisma.DocumentGetPayload<{ select: typeof SUMMARY_SELECT }>;
 
-function toSummary(row: SummaryRow): DocumentSummary {
+export function toSummary(row: SummaryRow): DocumentSummary {
   const version = row.versions[0];
   const originalInTrash = row.originalTrashedAt !== null;
   return {
@@ -93,7 +94,7 @@ function extraction(row: SummaryRow): Pick<DocumentSummary, 'extractionStatus' |
   return { extractionStatus: null, extractedHeadline: null };
 }
 
-const TYPE_MIME: Record<DocumentTypeFilter, readonly string[]> = {
+export const TYPE_MIME: Record<DocumentTypeFilter, readonly string[]> = {
   pdf: ['application/pdf'],
   docx: ['application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
   txt: ['text/plain'],
@@ -398,6 +399,7 @@ export class DocumentsService {
       await transaction.document.create({
         data: { id: documentId, userId, title: free.name, folderId, source: 'WEB_UPLOAD', organizeRequestedAt: input.autoOrganize ? new Date() : null },
       });
+      await refreshSearch(transaction, userId, [documentId]);
       await transaction.documentVersion.create({
         data: {
           id: versionId, userId, documentId, number: 1, sha256, byteSize: BigInt(file.size),
@@ -439,6 +441,7 @@ export class DocumentsService {
           where: { id: current.id },
           data: { title: free.name, folderId, revision: { increment: 1 }, ...(folderId !== current.folderId ? { organizeRequestedAt: null } : {}) },
         });
+        if (free.name !== current.title) await refreshSearch(transaction, userId, [current.id]);
         if (folderId !== current.folderId) {
           await transaction.folderSuggestion.updateMany({
             where: { userId, documentId: current.id, status: 'PENDING' }, data: { status: 'STALE', decidedAt: new Date() },

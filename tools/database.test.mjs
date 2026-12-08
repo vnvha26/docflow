@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { readdir, readFile } from 'node:fs/promises';
 import { PGlite } from '@electric-sql/pglite';
 import { vector } from '@electric-sql/pglite/vector';
+import { pg_trgm } from '@electric-sql/pglite/contrib/pg_trgm';
 
 const MIGRATIONS = new URL('../apps/api/prisma/migrations/', import.meta.url);
 const hex = (c) => c.repeat(64);
@@ -15,10 +16,10 @@ const hex = (c) => c.repeat(64);
 let db;
 
 before(async () => {
-  db = new PGlite({ extensions: { vector } });
+  db = new PGlite({ extensions: { vector, pg_trgm } });
   const dirs = (await readdir(MIGRATIONS, { withFileTypes: true }))
     .filter((d) => d.isDirectory()).map((d) => d.name).sort();
-  assert.equal(dirs.length, 19);
+  assert.equal(dirs.length, 20);
   for (const dir of dirs) await db.exec(await readFile(new URL(`${dir}/migration.sql`, MIGRATIONS), 'utf8'));
   await db.exec(`INSERT INTO "DocumentType" ("code","name","pathTemplate","fieldSchema")
                  VALUES ('RENTAL_CONTRACT','Hợp đồng thuê nhà','Hợp đồng/Thuê nhà/{year}','{"type":"object"}')`);
@@ -78,7 +79,7 @@ async function seedUser(tag) {
 
 test('migrations create the 20 CP1 tables including email challenges and folders', async () => {
   const { count } = await one(`SELECT count(*)::int AS count FROM information_schema.tables WHERE table_schema = 'public'`);
-  assert.equal(count, 25);
+  assert.equal(count, 26);
 });
 
 test('storage levels are gone: accounts and documents have no privacy level, and the enum no longer exists', async () => {
@@ -710,4 +711,38 @@ test('reminders: bounded lead and counters, a lease has owner and expiry togethe
   await db.query(insert, row({ lead: 0, status: 'SENT', sentAt: new Date() }));
   const { count } = await one(`SELECT count(*)::int AS count FROM pg_indexes WHERE indexname = 'Reminder_due_idx'`);
   assert.equal(count, 1);
+});
+
+test('search: docflow_fold removes Vietnamese accents for every tone-mark style and chunks get a folded tsvector', async () => {
+  const { a, b, c } = await one(`SELECT docflow_fold('HÓA ĐƠN Tiền điện') AS a, docflow_fold('hoá đơn') AS b, docflow_fold($1) AS c`, ['Hóa đơn']);
+  assert.equal(a, 'hoa don tien dien');
+  assert.equal(b, 'hoa don');
+  assert.equal(c, 'hoa don');
+  const u = await seedUser('a');
+  const { hit } = await one(`SELECT "searchVector" @@ to_tsquery('simple', 'tien & thue') AS hit FROM "DocumentChunk" WHERE "id" = $1`, [u.chunk]);
+  assert.equal(hit, true);
+});
+
+test('search: one index row per document, owned by the same user, amounts paired with currency, removed with the account', async () => {
+  const a = await seedUser('a');
+  const b = await seedUser('b');
+  const insert = `INSERT INTO "DocumentSearch" ("documentId","userId","foldedTitle","foldedMeta","counterparty","foldedCounterparty","businessDates","minAmount","maxAmount","currency")
+                  VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`;
+  const row = (patch = {}) => {
+    const v = { doc: a.doc, user: a.user, title: 'hop dong thue', meta: 'tien thue', party: 'Ông A', folded: 'ong a', dates: '{2026-01-01}', min: 8000000, max: 16000000, currency: 'VND', ...patch };
+    return [v.doc, v.user, v.title, v.meta, v.party, v.folded, v.dates, v.min, v.max, v.currency];
+  };
+  await rejects(insert, row({ user: b.user }), 'DocumentSearch_documentId_userId_fkey');
+  await rejects(insert, row({ currency: null }), 'DocumentSearch_amount_check');
+  await rejects(insert, row({ min: 2, max: 1 }), 'DocumentSearch_amount_check');
+  await rejects(insert, row({ min: -1 }), 'DocumentSearch_amount_check');
+  await rejects(insert, row({ currency: 'vnd' }), 'DocumentSearch_amount_check');
+  await rejects(insert, row({ folded: null }), 'DocumentSearch_counterparty_check');
+  await db.query(insert, row());
+  await rejects(insert, row(), 'DocumentSearch_pkey');
+  const { hit } = await one(`SELECT "searchVector" @@ to_tsquery('simple', 'thue:*') AS hit FROM "DocumentSearch" WHERE "documentId" = $1`, [a.doc]);
+  assert.equal(hit, true);
+  await db.query(`DELETE FROM "User" WHERE "id" = $1`, [a.user]);
+  const { count } = await one(`SELECT count(*)::int AS count FROM "DocumentSearch" WHERE "documentId" = $1`, [a.doc]);
+  assert.equal(count, 0);
 });

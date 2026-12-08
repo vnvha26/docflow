@@ -3,6 +3,7 @@ import { ExtractionStatus, JobKind, Prisma } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { fieldError } from '../common/field-error';
 import { lockUserFiles } from '../database/locks';
+import { refreshSearch } from '../search/search-index';
 import { PrismaService } from '../database/prisma.service';
 import { FieldDescriptor, FieldSchema, OTHER_TYPE } from '../document-types/document-types';
 import { JobQueue } from '../jobs/job-queue.service';
@@ -355,6 +356,7 @@ export class ReviewService {
           payload: { metadataId: metadata.id, versionId: metadata.versionId, typeCode: type.code, obligationCount: drafts.length },
         },
       });
+      await refreshSearch(transaction, userId, [documentId]);
       this.logger.log(`Xác nhận thông tin tài liệu ${documentId}: ${type.code}, ${result.obligations} nghĩa vụ, ${result.events} kỳ hạn, ${result.reminders} nhắc.`);
     }, { maxWait: 10_000, timeout: 30_000 });
     return this.detail(userId, documentId);
@@ -373,6 +375,7 @@ export class ReviewService {
       if (!await transaction.extractedMetadata.count({ where: { documentId, status: 'CONFIRMED' } })) {
         await transaction.document.update({ where: { id: documentId }, data: { typeCode: OTHER_TYPE, revision: { increment: 1 } } });
       }
+      await refreshSearch(transaction, userId, [documentId]);
     }, { maxWait: 10_000, timeout: 30_000 });
     return this.detail(userId, documentId);
   }

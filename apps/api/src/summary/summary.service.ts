@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { AiError, AiGateway } from '../ai/ai-gateway';
 import { FileVault } from '../crypto/file-vault.service';
 import { lockUserFiles } from '../database/locks';
+import { refreshSearch } from '../search/search-index';
 import { PrismaService } from '../database/prisma.service';
 import { IMAGE_MIME_TYPES } from '../documents/file-type';
 import { ClaimedJob, JobQueue } from '../jobs/job-queue.service';
@@ -147,6 +148,7 @@ export class SummaryService {
         where: { versionId: version.id }, create: { userId, documentId, versionId: version.id, ...data }, update: data,
       });
       await this.jobs.cancel(transaction, { userId, kinds: ['SUMMARIZE'], documentId });
+      await refreshSearch(transaction, userId, [documentId]);
       await queueEmbed(transaction, this.jobs, { userId, documentId, versionId: version.id }, `embed:${version.id}:${randomUUID()}`);
     });
     return this.get(userId, documentId);
@@ -262,6 +264,7 @@ export class SummaryService {
       const saved = await transaction.summary.updateMany({
         where: { versionId: target.versionId, documentId: target.documentId, userId: target.userId, status: 'PENDING' }, data,
       });
+      if (saved.count) await refreshSearch(transaction, target.userId, [target.documentId]);
       if (saved.count) await queueEmbed(transaction, this.jobs, target, `embed:${target.versionId}:${randomUUID()}`);
       if (saved.count) this.logger.log(`Tóm tắt version ${target.versionId}: ${data.status}${data.errorCode ? ` (${String(data.errorCode)})` : ''}.`);
     });

@@ -384,11 +384,28 @@ model FileCopy {
   @@index([versionId])
 }
 
+model DocumentSearch {
+  documentId         String                   @id @db.Uuid
+  userId             String                   @db.Uuid
+  foldedTitle        String
+  foldedMeta         String                   @default("")
+  searchVector       Unsupported("tsvector")?
+  counterparty       String?                  @db.VarChar(200)
+  foldedCounterparty String?
+  businessDates      DateTime[]               @default([]) @db.Date
+  minAmount          Decimal?                 @db.Decimal(19, 4)
+  maxAmount          Decimal?                 @db.Decimal(19, 4)
+  currency           String?                  @db.Char(3)
+  updatedAt          DateTime                 @default(now()) @db.Timestamptz(3)
+
+  @@index([userId])
+}
+
 model DocumentChunk {
-  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  userId         String   @db.Uuid
-  documentId     String   @db.Uuid
-  versionId      String   @db.Uuid
+  id             String                   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId         String                   @db.Uuid
+  documentId     String                   @db.Uuid
+  versionId      String                   @db.Uuid
   ordinal        Int
   content        String
   charStart      Int
@@ -396,8 +413,9 @@ model DocumentChunk {
   pageFrom       Int?
   pageTo         Int?
   tokenCount     Int?
-  chunkerVersion String   @db.VarChar(32)
-  createdAt      DateTime @default(now()) @db.Timestamptz(3)
+  chunkerVersion String                   @db.VarChar(32)
+  createdAt      DateTime                 @default(now()) @db.Timestamptz(3)
+  searchVector   Unsupported("tsvector")?
 
   user     User            @relation(fields: [userId], references: [id], onDelete: Cascade)
   document Document        @relation(fields: [documentId, userId], references: [id, userId], onDelete: Cascade)
