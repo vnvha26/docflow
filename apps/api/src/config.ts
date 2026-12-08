@@ -65,7 +65,10 @@ export interface ApiConfig {
   ocr: OcrConfig;
   organize: OrganizeConfig;
   extraction: ExtractionConfig;
+  search: SearchConfig;
 }
+
+export interface SearchConfig { semanticMin: number; embedTimeoutMs: number }
 
 export interface ExtractionConfig { classifyMin: number }
 
@@ -82,6 +85,13 @@ function ratio(value: string | undefined, fallback: number, name: string): numbe
   const parsed = Number(value?.trim() || fallback);
   if (!Number.isFinite(parsed) || parsed < 0 || parsed > 1) throw new Error(`${name} phải là số từ 0 đến 1.`);
   return parsed;
+}
+
+export function readSearchConfig(env: NodeJS.ProcessEnv): SearchConfig {
+  return {
+    semanticMin: ratio(env.SEARCH_SEMANTIC_MIN, 0.35, 'SEARCH_SEMANTIC_MIN'),
+    embedTimeoutMs: positiveNumber(env.SEARCH_EMBED_TIMEOUT_MS, 2_500, 'SEARCH_EMBED_TIMEOUT_MS'),
+  };
 }
 
 export function readOrganizeConfig(env: NodeJS.ProcessEnv): OrganizeConfig {
@@ -246,6 +256,7 @@ export function readConfig(env: NodeJS.ProcessEnv): ApiConfig {
     ocr: readOcrConfig(env),
     organize: readOrganizeConfig(env),
     extraction: readExtractionConfig(env),
+    search: readSearchConfig(env),
   };
 }
 

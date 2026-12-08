@@ -6,6 +6,7 @@ import { PrismaService } from '../database/prisma.service';
 import { ClaimedJob, JobQueue } from '../jobs/job-queue.service';
 import { DocumentUnavailableError, RetentionService } from '../retention/retention.service';
 import { embeddingInput, inputHash, vectorLiteral } from './organize-text';
+import { ChunkWork, EMBED_MAX_CHUNKS, StoredChunkVector, batches, isChunkOnly, pendingChunks } from '../search/chunk-embed';
 
 export const EMBED_PRIORITY = -1;
 export const EMBED_ATTEMPTS = 3;
@@ -53,9 +54,14 @@ export class EmbedService {
     const model = this.ai.embedModel;
     if (!model) return;
     const document = await this.prisma.document.findFirst({
-      where: { id: target.documentId, userId: target.userId, deletedAt: null }, select: { title: true, organizeRequestedAt: true },
+      where: { id: target.documentId, userId: target.userId, deletedAt: null }, select: { title: true, organizeRequestedAt: true, originalTrashedAt: true },
     });
     if (!document) return;
+    if (!isChunkOnly(job.payload)) await this.embedDocument(job, target, model, document);
+    if (!document.originalTrashedAt) await this.embedChunks(job, target, model, document.title);
+  }
+
+  private async embedDocument(job: ClaimedJob, target: Target, model: string, document: { title: string; organizeRequestedAt: Date | null }): Promise<void> {
     const summary = await this.prisma.summary.findUnique({
       where: { versionId: target.versionId }, select: { status: true, text: true, keyPoints: true, details: true },
     });
@@ -91,8 +97,51 @@ export class EmbedService {
     });
   }
 
+  private async embedChunks(job: ClaimedJob, target: Target, model: string, title: string): Promise<void> {
+    const chunks = await this.prisma.documentChunk.findMany({
+      where: { versionId: target.versionId, userId: target.userId }, orderBy: { ordinal: 'asc' }, take: EMBED_MAX_CHUNKS, select: { id: true, content: true },
+    });
+    if (!chunks.length) return;
+    const stored = await this.prisma.$queryRaw<StoredChunkVector[]>`
+      SELECT "chunkId", "model", "inputHash" FROM "ChunkEmbedding"
+      WHERE "userId" = ${target.userId}::uuid AND "versionId" = ${target.versionId}::uuid`;
+    const work = pendingChunks(model, title, chunks, stored);
+    let saved = 0;
+    for (const batch of batches(work)) {
+      if (!await this.jobs.extend(job, EMBED_LEASE_SECONDS)) throw new Error('LEASE_LOST');
+      const vectors = await this.ai.embed(batch.map((item) => item.text));
+      if (!await this.storeChunks(job, target, model, batch, vectors)) return;
+      saved += batch.length;
+    }
+    if (saved) this.logger.log(`Vector đoạn version ${target.versionId}: ${saved}/${chunks.length} đoạn.`);
+  }
+
+  private async storeChunks(job: ClaimedJob, target: Target, model: string, batch: ChunkWork[], vectors: number[][]): Promise<boolean> {
+    return this.prisma.$transaction(async (transaction) => {
+      try {
+        await this.retention.assertMayStore(transaction, target.userId, target.documentId);
+      } catch (error) {
+        if (error instanceof DocumentUnavailableError) return false;
+        throw error;
+      }
+      if (!await this.jobs.holds(transaction, job)) throw new Error('LEASE_LOST');
+      const live = await transaction.document.count({ where: { id: target.documentId, userId: target.userId, originalTrashedAt: null } });
+      if (!live) return false;
+      const rows = batch.map((item, index) => Prisma.sql`(
+        ${target.userId}::uuid, ${target.documentId}::uuid, ${target.versionId}::uuid, ${item.chunkId}::uuid, ${model}, ${item.hash},
+        ${vectorLiteral(vectors[index])}::vector, now())`);
+      await transaction.$executeRaw`
+        INSERT INTO "ChunkEmbedding" ("userId", "documentId", "versionId", "chunkId", "model", "inputHash", "embedding", "updatedAt")
+        SELECT r.* FROM (VALUES ${Prisma.join(rows)}) AS r("userId", "documentId", "versionId", "chunkId", "model", "inputHash", "embedding", "updatedAt")
+        WHERE EXISTS (SELECT 1 FROM "DocumentChunk" c WHERE c."id" = r."chunkId" AND c."versionId" = r."versionId")
+        ON CONFLICT ("chunkId") DO UPDATE
+        SET "model" = EXCLUDED."model", "inputHash" = EXCLUDED."inputHash", "embedding" = EXCLUDED."embedding", "updatedAt" = now()`;
+      return true;
+    });
+  }
+
   async markFailed(job: ClaimedJob): Promise<void> {
-    if (!job.documentId) return;
+    if (!job.documentId || isChunkOnly(job.payload)) return;
     await this.prisma.document.updateMany({
       where: { id: job.documentId, userId: job.userId, organizeRequestedAt: { not: null } },
       data: { organizeRequestedAt: null },

@@ -288,6 +288,7 @@ export class TrashService {
     await transaction.documentChunk.deleteMany({ where: { userId, documentId: { in: documentIds } } });
     await transaction.summary.deleteMany({ where: { userId, documentId: { in: documentIds } } });
     await transaction.documentEmbedding.deleteMany({ where: { userId, documentId: { in: documentIds } } });
+    await transaction.$executeRaw`DELETE FROM "ChunkEmbedding" WHERE "userId" = ${userId}::uuid AND "documentId" = ANY(${documentIds}::uuid[])`;
     await transaction.$executeRaw`DELETE FROM "DocumentSearch" WHERE "userId" = ${userId}::uuid AND "documentId" = ANY(${documentIds}::uuid[])`;
     await transaction.folderSuggestion.deleteMany({ where: { userId, documentId: { in: documentIds } } });
     await transaction.extractedMetadata.updateMany({
@@ -311,6 +312,7 @@ export class TrashService {
         where: { userId, documentId: item.documentId!, kind: 'ENCRYPTED_COPY', state: { in: [...LIVE] } },
         data: { state: 'DELETE_PENDING', deleteRequestedAt: now, revision: { increment: 1 } },
       });
+      await transaction.$executeRaw`DELETE FROM "ChunkEmbedding" WHERE "userId" = ${userId}::uuid AND "documentId" = ${item.documentId!}::uuid`;
       await transaction.documentChunk.deleteMany({ where: { userId, documentId: item.documentId! } });
       await transaction.document.updateMany({ where: { id: item.documentId!, userId }, data: { originalTrashedAt: null, revision: { increment: 1 } } });
     } else {

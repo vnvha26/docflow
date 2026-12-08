@@ -130,6 +130,7 @@ function topic(value) {
   const lower = value.toLowerCase();
   if (lower.includes('giải tích') || lower.includes('giai-tich')) return [1, 0, 0, 0];
   if (lower.includes('đà lạt') || lower.includes('da-lat')) return [0, 1, 0, 0];
+  if (lower.includes('ký quỹ') || lower.includes('bảo chứng')) return [0, 0, 1, 0];
   return [0, 0, 0, 1];
 }
 
@@ -2232,7 +2233,7 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
     const owner = await createUser('search-owner');
     const stranger = await createUser('search-other');
     const marker = `zq${randomUUID().slice(0, 8)}`;
-    const search = (params, user = owner) => request(`/api/search?${new URLSearchParams(params)}`, { token: user.token });
+    const search = (params, user = owner) => request(`/api/search?${new URLSearchParams({ mode: 'keyword', ...params })}`, { token: user.token });
     const ids = (response) => response.body.items.map((item) => item.document.id);
     const bill = (await upload(owner, { name: 'tien-dien.txt', data: text(`HÓA ĐƠN TIỀN ĐIỆN C-SEARCH tháng 10/2026.\nTổng tiền thanh toán: 523.000 VNĐ. ${marker}\n`) })).body.document;
     const note = (await upload(owner, { name: 'ghi-chu.txt', data: text(`Biên bản đặt cọc căn hộ số 12, mã khách hàng PD0123456. Tiền cọc hoàn trả trong 15 ngày. ${marker}\n`) })).body.document;
@@ -2338,6 +2339,58 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
     assert.deepEqual(ids(await search({ q: 'gui xe' })), [note.id], 'renaming updates the index at once');
     await db.$executeRaw`DELETE FROM "DocumentSearch" WHERE "documentId" = ${note.id}::uuid`;
     await eventually(async () => (await db.$queryRaw`SELECT 1 FROM "DocumentSearch" WHERE "documentId" = ${note.id}::uuid`).length === 1, 'maintenance rebuilds a missing index row');
+  });
+
+  test('F3 hybrid search: chunk vectors find a reworded query, per user, trash-aware, rebuilt by maintenance', async () => {
+    const owner = await createUser('hybrid-owner');
+    const stranger = await createUser('hybrid-other');
+    const search = (params, user = owner) => request(`/api/search?${new URLSearchParams(params)}`, { token: user.token });
+    const ids = (response) => response.body.items.map((item) => item.document.id);
+    const body = `Phụ lục hợp đồng: khoản ký quỹ 20.000.000 VNĐ được hoàn lại khi trả mặt bằng. ${randomUUID()}\n`;
+    const deposit = (await upload(owner, { name: 'phu-luc.txt', data: text(body) })).body.document;
+    const other = (await upload(owner, { name: 'lich-hoc.txt', data: text(`Lịch học tiếng Anh thứ Ba. ${randomUUID()}\n`) })).body.document;
+    const foreign = (await upload(stranger, { name: 'cua-nguoi-khac.txt', data: text(body) })).body.document;
+    for (const [user, doc] of [[owner, deposit], [owner, other], [stranger, foreign]]) assert.equal((await parsed(user, doc.id, 30_000)).status, 'SUCCEEDED');
+    const vectors = (documentId) => db.$queryRaw`SELECT "chunkId", "model", "versionId" FROM "ChunkEmbedding" WHERE "documentId" = ${documentId}::uuid`;
+    await eventually(async () => (await vectors(deposit.id)).length > 0 && (await vectors(foreign.id)).length > 0, 'chunks get vectors', 30_000);
+    const [vector] = await vectors(deposit.id);
+    assert.equal(vector.model, 'fake-embed');
+    const chunk = await db.documentChunk.findUnique({ where: { id: vector.chunkId } });
+    assert.equal(chunk.versionId, vector.versionId);
+
+    assert.deepEqual(ids(await search({ q: 'bảo chứng', mode: 'keyword' })), [], 'the words never appear in the text');
+    const found = await search({ q: 'bảo chứng' });
+    assert.equal(found.status, 200);
+    assert.equal(found.body.mode, 'hybrid');
+    assert.equal(found.body.semanticDegraded, false);
+    assert.deepEqual(ids(found), [deposit.id], 'meaning finds the deposit note, never the other user copy or an unrelated note');
+    assert.deepEqual(found.body.items[0].matchedBy, ['semantic']);
+    assert.equal(found.body.items[0].match.source, 'chunk');
+    assert.equal(found.body.items[0].match.chunkId, vector.chunkId);
+    assert.ok(found.body.items[0].match.snippet.includes('ký quỹ'));
+    assertPrivate(found.body);
+    assert.deepEqual(ids(await search({ q: 'bảo chứng' }, stranger)), [foreign.id]);
+    const both = await search({ q: 'ký quỹ' });
+    assert.equal(ids(both)[0], deposit.id);
+    assert.deepEqual(both.body.items[0].matchedBy, ['keyword', 'semantic'], 'found by both branches');
+    assert.deepEqual(ids(await search({ q: 'bảo chứng', docType: 'UTILITY_BILL' })), [], 'filters apply to the meaning branch too');
+    const paged = await search({ q: 'ký quỹ', limit: '1' });
+    if (paged.body.nextCursor) assert.equal((await search({ q: 'ký quỹ', limit: '1', cursor: paged.body.nextCursor, mode: 'keyword' })).status, 400);
+
+    assert.equal((await request(`/api/documents/${deposit.id}/original`, { method: 'DELETE', token: owner.token })).status, 202);
+    const trashed = await search({ q: 'bảo chứng' });
+    assert.ok(!trashed.body.items.some((item) => item.match?.source === 'chunk'), 'chunks of an original in the trash are not used');
+    const original = (await request('/api/trash', { token: owner.token })).body.items.find((entry) => entry.kind === 'ORIGINAL' && entry.documentId === deposit.id);
+    assert.equal((await request(`/api/trash/${original.id}/restore`, { method: 'POST', token: owner.token })).status, 200);
+
+    await db.$executeRaw`DELETE FROM "ChunkEmbedding" WHERE "documentId" = ${deposit.id}::uuid`;
+    await eventually(async () => (await vectors(deposit.id)).length > 0, 'maintenance embeds the missing chunks again', 30_000);
+    assert.deepEqual(ids(await search({ q: 'bảo chứng' })), [deposit.id]);
+
+    assert.equal((await request(`/api/documents/${deposit.id}`, { method: 'DELETE', token: owner.token })).status, 204);
+    const binned = (await request('/api/trash', { token: owner.token })).body.items.find((entry) => entry.documentId === deposit.id && entry.kind !== 'ORIGINAL');
+    assert.equal((await request(`/api/trash/${binned.id}`, { method: 'DELETE', token: owner.token })).status, 204);
+    assert.equal((await vectors(deposit.id)).length, 0, 'deleting for good removes the chunk vectors');
   });
 
   test('listing is per user, newest first, with cursor pagination', async () => {

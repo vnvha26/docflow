@@ -34,6 +34,16 @@ const advancedOf = (state: SearchState): Advanced => ({
   currency: state.currency, counterparty: state.counterparty, fileType: state.fileType,
 });
 
+const MODES: [SearchState['mode'], string, string][] = [
+  ['hybrid', 'Thông minh', 'Tìm theo từ khóa và theo ý nghĩa'],
+  ['keyword', 'Chỉ từ khóa', 'Chỉ tìm đúng các từ đã gõ'],
+];
+
+function matchLabel(matchedBy: SearchItem['matchedBy']): string {
+  if (matchedBy.includes('keyword') && matchedBy.includes('semantic')) return 'Khớp từ khóa và ý nghĩa';
+  return matchedBy.includes('keyword') ? 'Khớp từ khóa' : 'Gần nghĩa';
+}
+
 export function SearchPage({ user }: { user: User }) {
   const [params, setParams] = useSearchParams();
   const state = useMemo(() => stateFromParams(params), [params]);
@@ -149,7 +159,7 @@ export function SearchPage({ user }: { user: User }) {
     <header className="search-head">
       <div>
         <h1>Tìm kiếm</h1>
-        <p>Gõ có dấu hay không dấu đều được — tìm trong tên, thông tin đã xác nhận, tóm tắt và nội dung tài liệu.</p>
+        <p>Gõ có dấu hay không dấu đều được. Chế độ “Thông minh” tìm cả theo ý nghĩa, ví dụ “tiền cọc” ra cả đoạn “đặt cọc”.</p>
       </div>
     </header>
 
@@ -178,6 +188,10 @@ export function SearchPage({ user }: { user: User }) {
         Bộ lọc khác{filterCount > 0 && <span className="search-count">{filterCount}</span>}<Icon name="chevron" size={15} />
       </button>
       {filtered && <button type="button" className="text-button search-reset" onClick={resetFilters}>Bỏ lọc</button>}
+      <div className="search-mode" role="radiogroup" aria-label="Cách tìm">
+        {MODES.map(([mode, label, hint]) => <button key={mode} type="button" role="radio" aria-checked={state.mode === mode} title={hint}
+          className={state.mode === mode ? 'is-active' : undefined} onClick={() => update({ mode })}>{label}</button>)}
+      </div>
     </div>
 
     {panel && <form id="search-advanced" className="search-advanced" onSubmit={applyAdvanced} noValidate>
@@ -271,7 +285,7 @@ function SearchCard({ item, types, folders, opening, onOpen, onSummary }: CardPr
             <Marked text={document.title} ranges={item.titleHighlights} />{opening && <em> · đang mở…</em>}
           </button>
           : <strong className="search-title"><Marked text={document.title} ranges={item.titleHighlights} /></strong>}
-        {item.matchedBy.length > 0 && <span className="search-badge">Khớp từ khóa</span>}
+        {item.matchedBy.length > 0 && <span className={`search-badge${item.matchedBy.includes('keyword') ? '' : ' is-semantic'}`}>{matchLabel(item.matchedBy)}</span>}
       </div>
       <p className="search-meta">
         {infoLine(document, typeName(types, document.typeCode))}
