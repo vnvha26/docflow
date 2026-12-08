@@ -36,6 +36,7 @@ const isDirty = (draft: Draft) => draft.typeCode !== draft.baseType || !sameForm
 export function ReviewPage({ user }: { user: User }) {
   const [params, setParams] = useSearchParams();
   const focusDoc = params.get('doc');
+  const focusChunk = params.get('chunk');
   const [types, setTypes] = useState<DocumentTypeInfo[]>([]);
   const [filter, setFilter] = useState('');
   const [items, setItems] = useState<ReviewItem[] | null>(null);
@@ -156,6 +157,12 @@ export function ReviewPage({ user }: { user: User }) {
       ?? textPane.current?.querySelector<HTMLElement>(`[data-chunk="${activeEvidence.chunkId}"]`);
     node?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }, [activeEvidence]);
+
+  useEffect(() => {
+    if (!focusChunk || !detail || detail.document.id !== focusDoc) return;
+    const node = textPane.current?.querySelector<HTMLElement>(`[data-chunk="${CSS.escape(focusChunk)}"]`);
+    node?.scrollIntoView({ block: 'center' });
+  }, [focusChunk, focusDoc, detail]);
 
   function choose(documentId: string) {
     setParams({ doc: documentId });
@@ -300,7 +307,7 @@ export function ReviewPage({ user }: { user: User }) {
         {detail.chunks.map((chunk) => {
           const [before, mark, after] = highlightChunk && highlightChunk.chunkId !== null ? highlight(chunk, highlightChunk.charStart, highlightChunk.charEnd) : [chunk.content, '', ''];
           const page = pageLabel(chunk);
-          return <div className="review-chunk" data-chunk={chunk.id} key={chunk.id}>
+          return <div className={`review-chunk${chunk.id === focusChunk ? ' is-focused' : ''}`} data-chunk={chunk.id} key={chunk.id}>
             {page && <span className="review-page-label">{page}</span>}
             <p>{before}{mark && <mark>{mark}</mark>}{after}</p>
           </div>;

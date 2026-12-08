@@ -7,6 +7,7 @@ import { PrismaService } from '../database/prisma.service';
 import { freeDocumentTitle, freeFolderName } from '../folders/names';
 import { JobQueue } from '../jobs/job-queue.service';
 import { cancelObligations } from '../obligations/obligation-sync';
+import { refreshSearch } from '../search/search-index';
 
 const DOCUMENT_JOBS: JobKind[] = ['PARSE', 'CLASSIFY', 'EXTRACT', 'SUMMARIZE', 'EMBED'];
 const LIVE = ['UPLOADING', 'AVAILABLE'] as const;
@@ -210,6 +211,7 @@ export class TrashService {
     await transaction.document.update({
       where: { id: document.id }, data: { deletedAt: null, trashedById: null, folderId, title: free.name, revision: { increment: 1 } },
     });
+    if (free.renamed) await refreshSearch(transaction, userId, [document.id]);
     return { kind: 'DOCUMENT', name: free.name, renamed: free.renamed, moved: folderId !== document.folderId, folderId, location: labelOf(nodes, folderId) };
   }
 
@@ -286,6 +288,7 @@ export class TrashService {
     await transaction.documentChunk.deleteMany({ where: { userId, documentId: { in: documentIds } } });
     await transaction.summary.deleteMany({ where: { userId, documentId: { in: documentIds } } });
     await transaction.documentEmbedding.deleteMany({ where: { userId, documentId: { in: documentIds } } });
+    await transaction.$executeRaw`DELETE FROM "DocumentSearch" WHERE "userId" = ${userId}::uuid AND "documentId" = ANY(${documentIds}::uuid[])`;
     await transaction.folderSuggestion.deleteMany({ where: { userId, documentId: { in: documentIds } } });
     await transaction.extractedMetadata.updateMany({
       where: { userId, documentId: { in: documentIds }, status: { in: ['PENDING', 'CONFIRMED'] } },

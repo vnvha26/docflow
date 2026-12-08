@@ -10,6 +10,7 @@ import { PrismaService } from '../database/prisma.service';
 import { EMBED_ATTEMPTS, EMBED_PRIORITY, ORGANIZE_ATTEMPTS, ORGANIZE_PRIORITY } from '../organize/embed.service';
 import { parserVersion } from '../parsing/text';
 import { ObjectStorage } from '../storage/object-storage';
+import { refreshStaleSearch } from '../search/search-index';
 import { SUMMARY_ATTEMPTS, SUMMARY_PRIORITY } from '../summary/summary.service';
 import { PHOTO_PROMPT_VERSION, SUMMARY_PROMPT_VERSION } from '../summary/summary-text';
 import { RetentionService } from './retention.service';
@@ -22,6 +23,7 @@ const OUTAGE_MAX_JOBS = 20;
 const EMBED_MAX_JOBS = 5;
 const CLASSIFY_MAX_JOBS = 5;
 const EXTRACT_MAX_JOBS = 5;
+const SEARCH_INDEX_BATCH = 500;
 
 @Injectable()
 export class MaintenanceService {
@@ -247,6 +249,10 @@ export class MaintenanceService {
       ON CONFLICT ("idempotencyKey") DO NOTHING`;
   }
 
+  resumeSearchIndex(limit = SEARCH_INDEX_BATCH): Promise<number> {
+    return refreshStaleSearch(this.prisma, limit);
+  }
+
   async rewrapKeys(limit = 200): Promise<number> {
     const active = this.vault.activeKekId;
     const copies = await this.prisma.fileCopy.findMany({
@@ -270,7 +276,7 @@ export class MaintenanceService {
     return rewrapped;
   }
 
-  async runOnce(): Promise<{ trashPurged: number; deleted: number; removed: number; abandoned: number; rewrapped: number; parseQueued: number; parseFailed: number; summaryQueued: number; embedQueued: number; classifyQueued: number; extractQueued: number }> {
+  async runOnce(): Promise<{ trashPurged: number; deleted: number; removed: number; abandoned: number; rewrapped: number; parseQueued: number; parseFailed: number; summaryQueued: number; embedQueued: number; classifyQueued: number; extractQueued: number; searchIndexed: number }> {
     const trashPurged = await this.trash.purgeExpired();
     const { deleted } = await this.retention.deletePendingBlobs();
     const removed = await this.retention.sweepPurged();
@@ -281,8 +287,9 @@ export class MaintenanceService {
     const embedQueued = await this.resumeEmbeddings();
     const classifyQueued = await this.resumeClassifications();
     const extractQueued = await this.resumeExtractions();
+    const searchIndexed = await this.resumeSearchIndex();
     return {
-      trashPurged, deleted, removed, abandoned, rewrapped, parseQueued: parse.queued, parseFailed: parse.failed, summaryQueued, embedQueued, classifyQueued, extractQueued,
+      trashPurged, deleted, removed, abandoned, rewrapped, parseQueued: parse.queued, parseFailed: parse.failed, summaryQueued, embedQueued, classifyQueued, extractQueued, searchIndexed,
     };
   }
 }

@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { Link, NavLink, useLocation } from 'react-router-dom';
+import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { authClient } from '../lib/api';
 import type { User } from '../lib/api';
 import { usePendingReviews } from '../features/review/ReviewPage';
+import { isTypingTarget } from '../lib/search';
 import { Brand, Icon } from './Brand';
 import './AppShell.css';
 
@@ -12,6 +13,7 @@ export function AppShell({ user, children }: { user: User; children: ReactNode }
   const [error, setError] = useState('');
   const menu = useRef<HTMLDetailsElement>(null);
   const location = useLocation();
+  const navigate = useNavigate();
   const pending = usePendingReviews(user);
   const name = user.displayName || user.email.split('@')[0];
   const initials = name.trim().split(/\s+/).slice(-2).map((part) => part[0]).join('').toLocaleUpperCase('vi');
@@ -34,6 +36,18 @@ export function AppShell({ user, children }: { user: User; children: ReactNode }
     };
   }, []);
 
+  useEffect(() => {
+    function jump(event: KeyboardEvent) {
+      if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey || isTypingTarget(event.target)) return;
+      if (document.querySelector('dialog[open], [role="dialog"]')) return;
+      event.preventDefault();
+      if (location.pathname === '/search') document.querySelector<HTMLInputElement>('.search-bar input')?.focus();
+      else navigate('/search');
+    }
+    window.addEventListener('keydown', jump);
+    return () => window.removeEventListener('keydown', jump);
+  }, [location.pathname, navigate]);
+
   async function logout() {
     setError(''); setLoggingOut(true);
     try { await authClient.logout(); }
@@ -46,8 +60,9 @@ export function AppShell({ user, children }: { user: User; children: ReactNode }
       <div className="header-left"><Brand />
         <nav className="app-nav" aria-label="Chính">
           <NavLink to="/" end><Icon name="folder" size={17} />Tài liệu</NavLink>
+          <NavLink to="/search" className="nav-search" aria-label="Tìm kiếm" title="Tìm kiếm (phím /)"><Icon name="search" size={17} /><span className="nav-label">Tìm kiếm</span></NavLink>
           <NavLink to="/review" aria-label={pending ? `Cần duyệt, ${pending} tài liệu` : 'Cần duyệt'}><Icon name="check" size={17} />Cần duyệt{pending > 0 && <span className="nav-badge">{pending > 99 ? '99+' : pending}</span>}</NavLink>
-          <NavLink to="/trash"><Icon name="trash" size={17} />Thùng rác</NavLink>
+          <NavLink to="/trash" className="nav-trash" aria-label="Thùng rác"><Icon name="trash" size={17} /><span className="nav-label">Thùng rác</span></NavLink>
           <NavLink to="/account" className="nav-account"><Icon name="user" size={17} />Tài khoản</NavLink>
         </nav>
       </div>
