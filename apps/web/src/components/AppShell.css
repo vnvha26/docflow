@@ -13,7 +13,6 @@
 }
 
 @media (max-width: 560px) {
-  .app-nav .nav-account { display: none; }
   .app-nav .nav-search .nav-label, .app-nav .nav-trash .nav-label { display: none; }
   .app-nav .nav-search svg, .app-nav .nav-trash svg { display: block; }
 }

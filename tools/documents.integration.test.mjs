@@ -156,6 +156,26 @@ async function startFakeAi() {
         response.end(JSON.stringify({ model: 'fake-ai', choices: [{ message: { role: 'assistant', content: JSON.stringify(answer) }, finish_reason: 'stop' }], usage: {} }));
         return;
       }
+      if (system.includes('viết lại câu hỏi cuối cùng')) {
+        const answer = { standaloneQuery: 'Khoản ký quỹ trong phụ lục hợp đồng được hoàn lại khi nào?' };
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ model: 'fake-ai', choices: [{ message: { role: 'assistant', content: JSON.stringify(answer) }, finish_reason: 'stop' }], usage: {} }));
+        return;
+      }
+      if (system.includes('trả lời câu hỏi của người dùng CHỈ dựa trên')) {
+        const input = String(body.messages?.[1]?.content ?? '');
+        const question = input.match(/Câu hỏi: (.*)/)?.[1] ?? '';
+        const blocks = [...input.matchAll(/\[(S\d+)\] Tài liệu[^\n]*\n([\s\S]*?)(?=\n\n\[S\d+\]|\n<\/document>|$)/g)];
+        const deposit = blocks.find((block) => block[2].includes('ký quỹ'));
+        const answer = question.includes('thủ đô') || !deposit
+          ? { found: false, answer: '', citations: [] }
+          : question.includes('hoàn lại')
+            ? { found: true, answer: `Khoản ký quỹ được hoàn lại khi trả mặt bằng [${deposit[1]}].`, citations: [{ source: deposit[1], quote: 'được hoàn lại khi trả mặt bằng' }] }
+            : { found: true, answer: `Khoản ký quỹ là 20.000.000 VNĐ [${deposit[1]}].`, citations: [{ source: deposit[1], quote: 'khoản ký quỹ 20.000.000 VNĐ' }] };
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ model: 'fake-ai', choices: [{ message: { role: 'assistant', content: JSON.stringify(answer) }, finish_reason: 'stop' }], usage: {} }));
+        return;
+      }
       if (system.includes('Trích các trường sau')) {
         const pick = (value, quote) => ({ value, quote });
         const none = pick(null, null);
@@ -2391,6 +2411,120 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
     const binned = (await request('/api/trash', { token: owner.token })).body.items.find((entry) => entry.documentId === deposit.id && entry.kind !== 'ORIGINAL');
     assert.equal((await request(`/api/trash/${binned.id}`, { method: 'DELETE', token: owner.token })).status, 204);
     assert.equal((await vectors(deposit.id)).length, 0, 'deleting for good removes the chunk vectors');
+  });
+
+  test('Q&A: answers cite the owner chunks, follow-ups are rewritten, strangers get 404, trash and purge are respected, and the hourly limit applies', async () => {
+    const owner = await createUser('qa-owner');
+    const stranger = await createUser('qa-other');
+    const body = `Phụ lục hợp đồng: khoản ký quỹ 20.000.000 VNĐ được hoàn lại khi trả mặt bằng. ${randomUUID()}\n`;
+    const deposit = (await upload(owner, { name: 'phu-luc-qa.txt', data: text(body) })).body.document;
+    const other = (await upload(owner, { name: 'lich-hoc-qa.txt', data: text(`Lịch học tiếng Anh thứ Ba. ${randomUUID()}\n`) })).body.document;
+    const foreign = (await upload(stranger, { name: 'phu-luc-khac.txt', data: text(body) })).body.document;
+    for (const [user, doc] of [[owner, deposit], [owner, other], [stranger, foreign]]) assert.equal((await parsed(user, doc.id, 30_000)).status, 'SUCCEEDED');
+    const vectors = (documentId) => db.$queryRaw`SELECT "chunkId" FROM "ChunkEmbedding" WHERE "documentId" = ${documentId}::uuid`;
+    await eventually(async () => (await vectors(deposit.id)).length > 0 && (await vectors(other.id)).length > 0 && (await vectors(foreign.id)).length > 0, 'chunks get vectors', 30_000);
+    const answered = async (user, turn) => {
+      let current = turn;
+      await eventually(async () => {
+        current = (await request(`/api/questions/${turn.id}`, { token: user.token })).body.turn;
+        return current.status !== 'PENDING';
+      }, 'the worker should answer', 30_000);
+      return current;
+    };
+
+    const created = await request('/api/conversations', { method: 'POST', token: owner.token, body: { question: 'Khoản bảo chứng là bao nhiêu?' } });
+    assert.equal(created.status, 202);
+    assert.equal(created.headers.get('cache-control'), 'no-store');
+    assert.equal(created.body.turn.status, 'PENDING');
+    assert.equal(created.body.conversation.title, 'Khoản bảo chứng là bao nhiêu?');
+    assert.equal(created.body.conversation.scope.scope, 'ALL');
+    const conversationId = created.body.conversation.id;
+    const first = await answered(owner, created.body.turn);
+    assert.equal(first.status, 'ANSWERED');
+    assert.equal(first.answer, 'Khoản ký quỹ là 20.000.000 VNĐ [1].');
+    assert.equal(first.citations.length, 1);
+    assert.equal(first.citations[0].documentId, deposit.id, 'never the other user copy');
+    assert.equal(first.citations[0].source, 'chunk');
+    assert.equal(first.citations[0].quote, 'khoản ký quỹ 20.000.000 VNĐ');
+    const cited = await db.documentChunk.findUnique({ where: { id: first.citations[0].chunkId } });
+    assert.equal(cited.userId, owner.id);
+    assertPrivate(first);
+
+    const follow = await request(`/api/conversations/${conversationId}/messages`, { method: 'POST', token: owner.token, body: { question: 'Khi nào được hoàn lại?' } });
+    assert.equal(follow.status, 202);
+    assert.equal(follow.body.turn.turnNumber, 2);
+    const second = await answered(owner, follow.body.turn);
+    assert.equal(second.status, 'ANSWERED');
+    assert.equal(second.citations[0].quote, 'được hoàn lại khi trả mặt bằng');
+    const stored = await db.question.findUnique({ where: { id: second.id } });
+    assert.equal(stored.rewrittenQuery, 'Khoản ký quỹ trong phụ lục hợp đồng được hoàn lại khi nào?');
+    assert.deepEqual(stored.citedDocumentIds, [deposit.id]);
+    const rewriteRequest = aiRequests.find((sent) => String(sent.messages?.[0]?.content ?? '').includes('viết lại câu hỏi cuối cùng'));
+    assert.ok(String(rewriteRequest.messages[1].content).includes('Khoản bảo chứng là bao nhiêu?'), 'the rewrite sees the previous turn');
+
+    const detail = await request(`/api/conversations/${conversationId}`, { token: owner.token });
+    assert.equal(detail.status, 200);
+    assert.deepEqual(detail.body.turns.map((turn) => turn.turnNumber), [1, 2]);
+    for (const path of [`/api/conversations/${conversationId}`, `/api/questions/${first.id}`]) {
+      assert.equal((await request(path, { token: stranger.token })).status, 404);
+    }
+    assert.equal((await request(`/api/conversations/${conversationId}/messages`, { method: 'POST', token: stranger.token, body: { question: 'Tiền cọc?' } })).status, 404);
+    assert.equal((await request(`/api/questions/${first.id}/retry`, { method: 'POST', token: stranger.token })).status, 404);
+    assert.equal((await request(`/api/conversations/${conversationId}`, { method: 'PATCH', token: stranger.token, body: { title: 'x' } })).status, 404);
+    assert.equal((await request(`/api/conversations/${conversationId}`, { method: 'DELETE', token: stranger.token })).status, 404);
+    assert.equal((await request('/api/conversations', { method: 'POST', token: stranger.token, body: { question: 'Tiền cọc?', scope: 'DOCUMENT', documentId: deposit.id } })).status, 404);
+    assert.deepEqual((await request('/api/conversations', { token: stranger.token })).body.items, []);
+    const list = await request('/api/conversations', { token: owner.token });
+    assert.deepEqual(list.body.items.map((item) => item.id), [conversationId]);
+    assert.equal(list.body.quota.limit, 40);
+    assert.equal(list.body.quota.used, 2);
+
+    const outside = await request('/api/conversations', { method: 'POST', token: owner.token, body: { question: 'Thủ đô của Pháp là gì?' } });
+    const refused = await answered(owner, outside.body.turn);
+    assert.equal(refused.status, 'NOT_FOUND');
+    assert.deepEqual(refused.citations, []);
+
+    const scoped = await request('/api/conversations', { method: 'POST', token: owner.token, body: { question: 'Khoản ký quỹ bao nhiêu?', scope: 'DOCUMENT', documentId: deposit.id } });
+    assert.equal(scoped.status, 202);
+    assert.equal(scoped.body.conversation.scope.label, deposit.title);
+    assert.equal((await answered(owner, scoped.body.turn)).status, 'ANSWERED');
+    const renamed = await request(`/api/conversations/${scoped.body.conversation.id}`, { method: 'PATCH', token: owner.token, body: { title: '  Ký quỹ  ' } });
+    assert.equal(renamed.body.title, 'Ký quỹ');
+
+    assert.equal((await request(`/api/documents/${deposit.id}`, { method: 'DELETE', token: owner.token })).status, 204);
+    assert.equal((await request(`/api/conversations/${scoped.body.conversation.id}/messages`, { method: 'POST', token: owner.token, body: { question: 'Còn gì nữa?' } })).status, 409);
+    const afterTrash = await request('/api/conversations', { method: 'POST', token: owner.token, body: { question: 'Khoản bảo chứng là bao nhiêu?' } });
+    assert.equal((await answered(owner, afterTrash.body.turn)).status, 'NOT_FOUND', 'a document in the trash is never used');
+    assert.equal((await request(`/api/conversations/${conversationId}`, { token: owner.token })).status, 200, 'history stays while the document can still be restored');
+
+    const binned = (await request('/api/trash', { token: owner.token })).body.items.find((entry) => entry.documentId === deposit.id && entry.kind !== 'ORIGINAL');
+    assert.equal((await request(`/api/trash/${binned.id}`, { method: 'DELETE', token: owner.token })).status, 204);
+    assert.equal((await request(`/api/conversations/${conversationId}`, { token: owner.token })).status, 404, 'a conversation whose answers cited the purged document is gone');
+    assert.equal((await request(`/api/conversations/${scoped.body.conversation.id}`, { token: owner.token })).status, 404);
+    assert.equal(await db.question.count({ where: { citedDocumentIds: { has: deposit.id } } }), 0);
+    assert.equal((await request(`/api/conversations/${outside.body.conversation.id}`, { token: owner.token })).status, 200, 'unrelated history is kept');
+    assert.equal((await request(`/api/conversations/${outside.body.conversation.id}`, { method: 'DELETE', token: owner.token })).status, 204);
+    assert.equal(await db.question.count({ where: { id: refused.id } }), 0);
+
+    await db.aIJob.createMany({
+      data: Array.from({ length: 40 }, (_, index) => ({ userId: stranger.id, kind: 'ANSWER', status: 'SUCCEEDED', finishedAt: new Date(), idempotencyKey: `answer:limit:${stranger.id}:${index}`, payload: {} })),
+    });
+    const orphanConversation = await db.conversation.create({ data: { userId: owner.id, title: 'Treo' } });
+    const orphan = await db.question.create({ data: { userId: owner.id, conversationId: orphanConversation.id, turnNumber: 1, question: 'Câu hỏi mất job?' } });
+    await db.$executeRaw`UPDATE "Question" SET "updatedAt" = now() - interval '10 minutes' WHERE "id" = ${orphan.id}::uuid`;
+    await eventually(async () => (await db.question.findUnique({ where: { id: orphan.id } })).status === 'FAILED', 'maintenance fails a question whose job is gone', 15_000);
+    const failedTurn = (await request(`/api/questions/${orphan.id}`, { token: owner.token })).body.turn;
+    assert.equal(failedTurn.errorCode, 'AI_UNAVAILABLE');
+    const retried = await request(`/api/questions/${orphan.id}/retry`, { method: 'POST', token: owner.token });
+    assert.equal(retried.status, 202);
+    assert.equal(retried.body.turn.status, 'PENDING');
+    assert.equal((await request(`/api/questions/${orphan.id}/retry`, { method: 'POST', token: owner.token })).status, 409, 'only a failed turn can be retried');
+    await answered(owner, retried.body.turn);
+
+    const limited = await request('/api/conversations', { method: 'POST', token: stranger.token, body: { question: 'Khoản ký quỹ bao nhiêu?' } });
+    assert.equal(limited.status, 429);
+    assert.ok(Number(limited.headers.get('retry-after')) > 0);
+    assert.equal(await db.conversation.count({ where: { userId: stranger.id } }), 0);
   });
 
   test('listing is per user, newest first, with cursor pagination', async () => {

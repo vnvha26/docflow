@@ -1,0 +1,354 @@
+import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Prisma, QuestionScope } from '@prisma/client';
+import { AiGateway } from '../ai/ai-gateway';
+import { API_CONFIG, ApiConfig } from '../config';
+import { PrismaService } from '../database/prisma.service';
+import { FieldDescriptor, FieldSchema } from '../document-types/document-types';
+import { safeTimezone } from '../obligations/schedule';
+import { queryEmbeddingInput } from '../search/chunk-embed';
+import { LruCache } from '../search/search-rank';
+import { likePattern } from '../search/search-text';
+import { vectorLiteral } from '../organize/organize-text';
+import {
+  ChunkRow, DocumentExtras, QA_KEYWORD_CHUNKS, QA_KEYWORD_DOCUMENTS, QA_SEMANTIC_CHUNKS, QA_SEMANTIC_DOCUMENTS, QA_UPCOMING_DOCUMENTS,
+  fuseChunkIds, selectSources,
+} from './qa-rank';
+import { QaSource, UNFILED_FOLDER, andTsQuery, collapse, isDeadlineQuestion, orTsQuery, qaQueryTerms } from './qa-text';
+
+const QUERY_CACHE_SIZE = 200;
+const QUERY_CACHE_MS = 5 * 60_000;
+const FOLDER_LIST_LIMIT = 10;
+
+export interface QaScope {
+  scope: QuestionScope;
+  documentId: string | null;
+  docType: string | null;
+  folderId: string | null;
+}
+
+export interface Retrieval {
+  mode: 'hybrid' | 'keyword';
+  sources: QaSource[];
+}
+
+interface Ranked { chunkId: string; documentId: string; similarity?: number }
+interface FolderNode { id: string; name: string; parentId: string | null }
+
+function fieldsText(raw: unknown, schema: unknown): string | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const fields = schema && typeof schema === 'object' && Array.isArray((schema as Partial<FieldSchema>).fields)
+    ? (schema as FieldSchema).fields as FieldDescriptor[] : [];
+  const label = new Map(fields.map((field) => [field.key, field.label]));
+  const lines = Object.entries(raw as Record<string, unknown>).flatMap(([key, value]) => {
+    if (value === null || value === undefined || value === '') return [];
+    const text = Array.isArray(value) ? value.map(String).join(', ') : typeof value === 'object' ? JSON.stringify(value) : String(value);
+    return text.trim() ? [`${label.get(key) ?? key}: ${collapse(text)}`] : [];
+  });
+  return lines.length ? lines.join('\n') : null;
+}
+
+function collectStrings(raw: unknown): string[] {
+  if (typeof raw === 'string') return raw.trim() ? [raw.trim()] : [];
+  if (Array.isArray(raw)) return raw.flatMap(collectStrings);
+  if (raw && typeof raw === 'object') return Object.values(raw).flatMap(collectStrings);
+  return [];
+}
+
+export function folderPathOf(folderId: string | null, folders: ReadonlyMap<string, Pick<FolderNode, 'name' | 'parentId'>>): string {
+  if (!folderId) return UNFILED_FOLDER;
+  const names: string[] = [];
+  const seen = new Set<string>();
+  let current: string | null = folderId;
+  while (current && !seen.has(current)) {
+    seen.add(current);
+    const node = folders.get(current);
+    if (!node) break;
+    names.unshift(node.name);
+    current = node.parentId;
+  }
+  return names.length ? names.join(' › ') : UNFILED_FOLDER;
+}
+
+function formatDay(date: Date, timezone: string): string {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: safeTimezone(timezone), day: '2-digit', month: '2-digit', year: 'numeric',
+  }).formatToParts(date);
+  const pick = (type: string) => parts.find((part) => part.type === type)?.value ?? '';
+  return `${pick('day')}/${pick('month')}/${pick('year')}`;
+}
+
+@Injectable()
+export class QaRetrievalService {
+  private readonly logger = new Logger(QaRetrievalService.name);
+  private readonly vectors = new LruCache<number[]>(QUERY_CACHE_SIZE, QUERY_CACHE_MS);
+
+  constructor(
+    @Inject(PrismaService) private readonly prisma: PrismaService,
+    @Inject(AiGateway) private readonly ai: AiGateway,
+    @Inject(API_CONFIG) private readonly config: ApiConfig,
+  ) {}
+
+  private base(userId: string, scope: QaScope): Prisma.Sql {
+    const where: Prisma.Sql[] = [Prisma.sql`d."userId" = ${userId}::uuid`, Prisma.sql`d."deletedAt" IS NULL`, Prisma.sql`d."purgedAt" IS NULL`];
+    if (scope.scope === 'DOCUMENT') where.push(Prisma.sql`d."id" = ${scope.documentId}::uuid`);
+    if (scope.scope === 'DOC_TYPE') where.push(Prisma.sql`d."typeCode" = ${scope.docType}`);
+    if (scope.scope === 'FOLDER') {
+      where.push(Prisma.sql`d."folderId" IN (
+        WITH RECURSIVE tree AS (
+          SELECT f."id" FROM "Folder" f WHERE f."id" = ${scope.folderId}::uuid AND f."userId" = ${userId}::uuid AND f."deletedAt" IS NULL
+          UNION ALL
+          SELECT f."id" FROM "Folder" f JOIN tree ON f."parentId" = tree."id" WHERE f."userId" = ${userId}::uuid AND f."deletedAt" IS NULL
+        ) SELECT tree."id" FROM tree)`);
+    }
+    return Prisma.sql`
+      SELECT d."id", d."originalTrashedAt", v."id" AS "versionId"
+      FROM "Document" d
+      JOIN LATERAL (SELECT w."id" FROM "DocumentVersion" w WHERE w."documentId" = d."id" ORDER BY w."number" DESC LIMIT 1) v ON true
+      WHERE ${Prisma.join(where, ' AND ')}`;
+  }
+
+  async retrieve(userId: string, scope: QaScope, query: string): Promise<Retrieval> {
+    const terms = qaQueryTerms(query);
+    const model = this.ai.embedModel;
+    const [keyword, keywordDocs, upcomingDocs, vector] = await Promise.all([
+      this.keywordChunks(userId, scope, terms),
+      this.keywordDocuments(userId, scope, terms),
+      isDeadlineQuestion(query) ? this.upcomingDocuments(userId, scope) : Promise.resolve([]),
+      model ? this.queryVector(model, query) : Promise.resolve(null),
+    ]);
+    let semantic: Ranked[] = [];
+    let semanticDocs: string[] = [];
+    let mode: Retrieval['mode'] = 'keyword';
+    if (model && vector) {
+      try {
+        [semantic, semanticDocs] = await Promise.all([
+          this.semanticChunks(userId, scope, model, vector),
+          this.semanticDocuments(userId, scope, model, vector),
+        ]);
+        mode = 'hybrid';
+      } catch {
+        this.logger.warn('Truy vấn vector cho hỏi đáp thất bại; chỉ dùng từ khóa.');
+      }
+    }
+    let order = fuseChunkIds(keyword.map((row) => row.chunkId), semantic.map((row) => row.chunkId));
+    const singleDocument = scope.scope === 'DOCUMENT';
+    let documentTruncated = false;
+    if (singleDocument) {
+      const whole = await this.wholeDocument(userId, scope, order);
+      order = whole.order;
+      documentTruncated = whole.truncated;
+    }
+    const chunks = await this.chunkRows(userId, order);
+    const ranked = order.flatMap((id) => (chunks.has(id) ? [chunks.get(id)!] : []));
+    const folderDocs = scope.scope === 'FOLDER' && !ranked.length && !keywordDocs.length && !semanticDocs.length
+      ? await this.folderDocuments(userId, scope) : [];
+    const docList = [...new Set([
+      ...(singleDocument && scope.documentId ? [scope.documentId] : []),
+      ...upcomingDocs,
+      ...keywordDocs,
+      ...semanticDocs,
+      ...folderDocs,
+    ])];
+    const documentIds = [...new Set([...ranked.map((chunk) => chunk.documentId), ...docList])];
+    const extras = await this.extras(userId, documentIds);
+    const sources = selectSources(ranked, docList, extras, {
+      singleDocument, documentTruncated, topChunks: this.config.qa.topChunks, maxChars: this.config.qa.contextMaxChars,
+    });
+    return { mode, sources };
+  }
+
+  private async wholeDocument(userId: string, scope: QaScope, order: string[]): Promise<{ order: string[]; truncated: boolean }> {
+    const rows = await this.prisma.$queryRaw<{ id: string; total: bigint }[]>`
+      WITH b AS (${this.base(userId, scope)})
+      SELECT c."id", count(*) OVER () AS "total"
+      FROM b JOIN "DocumentChunk" c ON c."versionId" = b."versionId" AND c."documentId" = b."id" AND c."userId" = ${userId}::uuid
+      WHERE b."originalTrashedAt" IS NULL
+      ORDER BY c."ordinal"
+      LIMIT ${this.config.qa.topChunks + 1}`;
+    if (!rows.length) return { order, truncated: false };
+    if (rows.length > this.config.qa.topChunks) return { order, truncated: true };
+    const all = rows.map((row) => row.id);
+    return { order: [...order.filter((id) => all.includes(id)), ...all.filter((id) => !order.includes(id))], truncated: false };
+  }
+
+  private async keywordChunks(userId: string, scope: QaScope, terms: string[]): Promise<Ranked[]> {
+    const text = orTsQuery(terms);
+    if (!text) return [];
+    return this.prisma.$queryRaw<Ranked[]>`
+      WITH b AS MATERIALIZED (${this.base(userId, scope)}),
+      q AS (SELECT to_tsquery('simple', ${text}) AS tsq)
+      SELECT c."id" AS "chunkId", c."documentId"
+      FROM b JOIN "DocumentChunk" c ON c."versionId" = b."versionId" AND c."documentId" = b."id" AND c."userId" = ${userId}::uuid
+      CROSS JOIN q
+      WHERE b."originalTrashedAt" IS NULL AND c."searchVector" @@ q.tsq
+      ORDER BY ts_rank_cd(c."searchVector", q.tsq, 32) DESC, c."ordinal", c."id"
+      LIMIT ${QA_KEYWORD_CHUNKS}`;
+  }
+
+  private async keywordDocuments(userId: string, scope: QaScope, terms: string[]): Promise<string[]> {
+    const orText = orTsQuery(terms);
+    const andText = andTsQuery(terms);
+    if (!orText || !andText) return [];
+    const pattern = likePattern(terms.join(' '));
+    const rows = await this.prisma.$queryRaw<{ documentId: string; score: number }[]>`
+      WITH b AS MATERIALIZED (${this.base(userId, scope)}),
+      q AS (SELECT to_tsquery('simple', ${orText}) AS ort, to_tsquery('simple', ${andText}) AS andt)
+      SELECT b."id" AS "documentId",
+        (CASE WHEN coalesce(ds."foldedTitle", docflow_fold(d."title")) LIKE ${pattern} THEN 4 ELSE 0 END
+          + CASE WHEN f."id" IS NOT NULL AND docflow_fold(f."name") LIKE ${pattern} THEN 3 ELSE 0 END
+          + CASE WHEN coalesce(ds."searchVector" @@ q.andt, false) THEN 2.5 ELSE 0 END
+          + CASE WHEN f."id" IS NOT NULL AND to_tsvector('simple', docflow_fold(f."name")) @@ q.andt THEN 2 ELSE 0 END
+          + CASE WHEN coalesce(ds."searchVector" @@ q.ort, false) THEN ts_rank_cd(ds."searchVector", q.ort, 32) * 2 ELSE 0 END
+          + CASE WHEN f."id" IS NOT NULL AND to_tsvector('simple', docflow_fold(f."name")) @@ q.ort THEN 0.5 ELSE 0 END
+          + CASE WHEN coalesce(ds."foldedMeta", '') LIKE ${pattern} THEN 1 ELSE 0 END)::float8 AS "score"
+      FROM b
+      JOIN "Document" d ON d."id" = b."id"
+      LEFT JOIN "DocumentSearch" ds ON ds."documentId" = b."id" AND ds."userId" = ${userId}::uuid
+      LEFT JOIN "Folder" f ON f."id" = d."folderId" AND f."userId" = ${userId}::uuid AND f."deletedAt" IS NULL
+      CROSS JOIN q
+      WHERE coalesce(ds."searchVector" @@ q.ort, false)
+        OR coalesce(ds."foldedTitle", docflow_fold(d."title")) LIKE ${pattern}
+        OR coalesce(ds."foldedMeta", '') LIKE ${pattern}
+        OR (f."id" IS NOT NULL AND (docflow_fold(f."name") LIKE ${pattern} OR to_tsvector('simple', docflow_fold(f."name")) @@ q.ort))
+      ORDER BY "score" DESC, d."updatedAt" DESC, b."id"
+      LIMIT ${QA_KEYWORD_DOCUMENTS}`;
+    const strong = rows.filter((row) => Number(row.score) >= 1);
+    return (strong.length ? strong : rows.slice(0, 3)).map((row) => row.documentId);
+  }
+
+  private async upcomingDocuments(userId: string, scope: QaScope): Promise<string[]> {
+    const rows = await this.prisma.$queryRaw<{ documentId: string }[]>`
+      WITH b AS MATERIALIZED (${this.base(userId, scope)})
+      SELECT b."id" AS "documentId"
+      FROM b
+      JOIN "Obligation" o ON o."documentId" = b."id" AND o."userId" = ${userId}::uuid AND o."status" = 'ACTIVE'
+      JOIN "Action" a ON a."obligationId" = o."id" AND a."userId" = ${userId}::uuid AND a."status" = 'ACTIVE'
+      JOIN "Event" e ON e."actionId" = a."id" AND e."userId" = ${userId}::uuid AND e."status" = 'UPCOMING'
+      GROUP BY b."id"
+      ORDER BY min(coalesce(e."dueDate", e."dueAt"::date)) ASC, b."id"
+      LIMIT ${QA_UPCOMING_DOCUMENTS}`;
+    return rows.map((row) => row.documentId);
+  }
+
+  private async folderDocuments(userId: string, scope: QaScope): Promise<string[]> {
+    const rows = await this.prisma.$queryRaw<{ documentId: string }[]>`
+      WITH b AS MATERIALIZED (${this.base(userId, scope)})
+      SELECT b."id" AS "documentId"
+      FROM b JOIN "Document" d ON d."id" = b."id"
+      ORDER BY d."updatedAt" DESC, b."id"
+      LIMIT ${FOLDER_LIST_LIMIT}`;
+    return rows.map((row) => row.documentId);
+  }
+
+  private async semanticChunks(userId: string, scope: QaScope, model: string, vector: number[]): Promise<Ranked[]> {
+    const rows = await this.prisma.$queryRaw<Ranked[]>`
+      WITH b AS MATERIALIZED (${this.base(userId, scope)}),
+      q AS (SELECT ${vectorLiteral(vector)}::vector AS v)
+      SELECT e."chunkId", e."documentId", (1 - (e."embedding" <=> q.v))::float8 AS "similarity"
+      FROM b JOIN "ChunkEmbedding" e ON e."documentId" = b."id" AND e."versionId" = b."versionId"
+      CROSS JOIN q
+      WHERE e."userId" = ${userId}::uuid AND e."model" = ${model} AND vector_dims(e."embedding") = ${vector.length}
+        AND b."originalTrashedAt" IS NULL
+      ORDER BY e."embedding" <=> q.v, e."chunkId"
+      LIMIT ${QA_SEMANTIC_CHUNKS}`;
+    return rows.filter((row) => Number.isFinite(row.similarity) && row.similarity! >= this.config.qa.semanticMin);
+  }
+
+  private async semanticDocuments(userId: string, scope: QaScope, model: string, vector: number[]): Promise<string[]> {
+    const rows = await this.prisma.$queryRaw<{ documentId: string; similarity: number }[]>`
+      WITH b AS MATERIALIZED (${this.base(userId, scope)}),
+      q AS (SELECT ${vectorLiteral(vector)}::vector AS v)
+      SELECT e."documentId", (1 - (e."embedding" <=> q.v))::float8 AS "similarity"
+      FROM b JOIN "DocumentEmbedding" e ON e."documentId" = b."id" AND e."versionId" = b."versionId"
+      CROSS JOIN q
+      WHERE e."userId" = ${userId}::uuid AND e."model" = ${model} AND vector_dims(e."embedding") = ${vector.length}
+        AND EXISTS (SELECT 1 FROM "Summary" s WHERE s."versionId" = b."versionId" AND s."status" = 'READY')
+      ORDER BY e."embedding" <=> q.v, e."documentId"
+      LIMIT ${QA_SEMANTIC_DOCUMENTS}`;
+    return rows.filter((row) => Number.isFinite(row.similarity) && row.similarity >= this.config.qa.semanticMin).map((row) => row.documentId);
+  }
+
+  private async queryVector(model: string, query: string): Promise<number[] | null> {
+    const input = queryEmbeddingInput(query);
+    const key = `${model}\n${input}`;
+    const cached = this.vectors.get(key);
+    if (cached) return cached;
+    try {
+      const [vector] = await this.ai.embed([input], AbortSignal.timeout(this.config.qa.embedTimeoutMs));
+      if (!vector?.length || !vector.some((value) => value !== 0)) return null;
+      this.vectors.set(key, vector);
+      return vector;
+    } catch {
+      this.logger.warn('Chưa tạo được vector cho câu hỏi; chỉ dùng từ khóa.');
+      return null;
+    }
+  }
+
+  private async chunkRows(userId: string, ids: string[]): Promise<Map<string, ChunkRow>> {
+    if (!ids.length) return new Map();
+    const rows = await this.prisma.documentChunk.findMany({
+      where: { userId, id: { in: ids } },
+      select: { id: true, documentId: true, ordinal: true, content: true, pageFrom: true, pageTo: true },
+    });
+    return new Map(rows.map((row) => [row.id, {
+      chunkId: row.id, documentId: row.documentId, ordinal: row.ordinal, content: row.content, pageFrom: row.pageFrom, pageTo: row.pageTo,
+    }]));
+  }
+
+  private async extras(userId: string, documentIds: string[]): Promise<Map<string, DocumentExtras>> {
+    if (!documentIds.length) return new Map();
+    const [documents, folders, summaries, metadata, events] = await Promise.all([
+      this.prisma.document.findMany({
+        where: { userId, id: { in: documentIds }, deletedAt: null, purgedAt: null },
+        select: { id: true, title: true, folderId: true, versions: { orderBy: { number: 'desc' }, take: 1, select: { id: true } } },
+      }),
+      this.prisma.folder?.findMany
+        ? this.prisma.folder.findMany({ where: { userId, deletedAt: null, purgedAt: null }, select: { id: true, name: true, parentId: true } })
+        : Promise.resolve([]),
+      this.prisma.summary.findMany({
+        where: { userId, documentId: { in: documentIds }, status: 'READY' },
+        select: { versionId: true, text: true, keyPoints: true, details: true },
+      }),
+      this.prisma.extractedMetadata.findMany({
+        where: { userId, documentId: { in: documentIds }, status: 'CONFIRMED' },
+        select: { documentId: true, confirmedFields: true, type: { select: { fieldSchema: true } } },
+      }),
+      this.prisma.event?.findMany
+        ? this.prisma.event.findMany({
+          where: { userId, status: 'UPCOMING', action: { status: 'ACTIVE', obligation: { status: 'ACTIVE', documentId: { in: documentIds } } } },
+          orderBy: [{ dueDate: 'asc' }, { dueAt: 'asc' }], take: 30,
+          select: {
+            dueDate: true, dueAt: true,
+            action: { select: { title: true, amount: true, currency: true, timezone: true, obligation: { select: { documentId: true } } } },
+          },
+        })
+        : Promise.resolve([]),
+    ]);
+    const folderMap = new Map(folders.map((folder) => [folder.id, folder]));
+    const upcomingByDoc = new Map<string, string[]>();
+    for (const event of events) {
+      const docId = event.action.obligation.documentId;
+      const list = upcomingByDoc.get(docId) ?? [];
+      if (list.length >= 4) continue;
+      const day = event.dueDate ? formatDay(event.dueDate, 'UTC') : event.dueAt ? formatDay(event.dueAt, event.action.timezone) : null;
+      if (!day) continue;
+      const money = event.action.amount !== null && event.action.currency ? ` · ${Number(event.action.amount).toLocaleString('vi-VN')} ${event.action.currency}` : '';
+      list.push(`Lịch nhắc sắp tới: ${collapse(event.action.title)} · hạn ${day}${money}`);
+      upcomingByDoc.set(docId, list);
+    }
+    return new Map(documents.map((document) => {
+      const summary = summaries.find((row) => row.versionId === document.versions[0]?.id);
+      const points = summary ? [...new Set([...collectStrings(summary.keyPoints), ...collectStrings(summary.details)])] : [];
+      const summaryText = summary ? [summary.text ?? '', ...points.map((point) => `- ${point}`)].filter(Boolean).join('\n') : '';
+      const fields = metadata.find((row) => row.documentId === document.id);
+      const upcoming = upcomingByDoc.get(document.id)?.join('\n') ?? null;
+      return [document.id, {
+        title: document.title,
+        folderPath: folderPathOf(document.folderId ?? null, folderMap),
+        summary: summaryText || null,
+        fields: fields ? fieldsText(fields.confirmedFields, fields.type?.fieldSchema) : null,
+        upcoming,
+      }];
+    }));
+  }
+}

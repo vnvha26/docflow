@@ -19,7 +19,7 @@ before(async () => {
   db = new PGlite({ extensions: { vector, pg_trgm } });
   const dirs = (await readdir(MIGRATIONS, { withFileTypes: true }))
     .filter((d) => d.isDirectory()).map((d) => d.name).sort();
-  assert.equal(dirs.length, 21);
+  assert.equal(dirs.length, 22);
   for (const dir of dirs) await db.exec(await readFile(new URL(`${dir}/migration.sql`, MIGRATIONS), 'utf8'));
   await db.exec(`INSERT INTO "DocumentType" ("code","name","pathTemplate","fieldSchema")
                  VALUES ('RENTAL_CONTRACT','Hợp đồng thuê nhà','Hợp đồng/Thuê nhà/{year}','{"type":"object"}')`);
@@ -79,7 +79,7 @@ async function seedUser(tag) {
 
 test('migrations create the 20 CP1 tables including email challenges and folders', async () => {
   const { count } = await one(`SELECT count(*)::int AS count FROM information_schema.tables WHERE table_schema = 'public'`);
-  assert.equal(count, 27);
+  assert.equal(count, 29);
 });
 
 test('storage levels are gone: accounts and documents have no privacy level, and the enum no longer exists', async () => {
@@ -761,4 +761,57 @@ test('search: chunk vectors belong to the same version and user, one per chunk, 
   await db.query(`DELETE FROM "User" WHERE "id" = $1`, [a.user]);
   const { count } = await one(`SELECT count(*)::int AS count FROM "ChunkEmbedding"`);
   assert.equal(count, 0);
+});
+
+test('Q&A: a conversation scope names exactly one matching target of the same user', async () => {
+  const a = await seedUser('a');
+  const b = await seedUser('b');
+  const insert = `INSERT INTO "Conversation" ("userId","title","scope","documentId","docType","folderId") VALUES ($1,$2,$3,$4,$5,$6)`;
+  await rejects(insert, [a.user, ' ', 'ALL', null, null, null], 'Conversation_title_check');
+  await rejects(insert, [a.user, 'Hỏi', 'ALL', a.doc, null, null], 'Conversation_scope_check');
+  await rejects(insert, [a.user, 'Hỏi', 'DOCUMENT', null, null, null], 'Conversation_scope_check');
+  await rejects(insert, [a.user, 'Hỏi', 'DOC_TYPE', null, 'rental', null], 'Conversation_docType_check');
+  await rejects(insert, [a.user, 'Hỏi', 'DOCUMENT', b.doc, null, null], 'Conversation_documentId_userId_fkey');
+  const folderB = await id(`INSERT INTO "Folder" ("userId","name") VALUES ($1,'Nhà')`, [b.user]);
+  await rejects(insert, [a.user, 'Hỏi', 'FOLDER', null, null, folderB], 'Conversation_folderId_userId_fkey');
+  await db.query(insert, [a.user, 'Hỏi', 'DOCUMENT', a.doc, null, null]);
+  await db.query(insert, [a.user, 'Hỏi', 'DOC_TYPE', null, 'RENTAL_CONTRACT', null]);
+});
+
+test('Q&A: turns are ordered, one pending per conversation, answers carry citations and never cross users', async () => {
+  const a = await seedUser('a');
+  const b = await seedUser('b');
+  const conversation = await id(`INSERT INTO "Conversation" ("userId","title") VALUES ($1,'Tiền cọc')`, [a.user]);
+  const insert = `INSERT INTO "Question" ("userId","conversationId","turnNumber","question","status","answer","citations","citedDocumentIds","answeredAt","errorCode")
+                  VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`;
+  const row = (patch = {}) => {
+    const v = { user: a.user, conversation, turn: 1, question: 'Tiền cọc bao nhiêu?', status: 'PENDING', answer: null, citations: '[]', cited: [], answeredAt: null, error: null, ...patch };
+    return [v.user, v.conversation, v.turn, v.question, v.status, v.answer, v.citations, v.cited, v.answeredAt, v.error];
+  };
+  await rejects(insert, row({ question: ' a ' }), 'Question_question_check');
+  await rejects(insert, row({ turn: 0 }), 'Question_turnNumber_check');
+  await rejects(insert, row({ user: b.user }), 'Question_conversationId_userId_fkey');
+  await rejects(insert, row({ status: 'ANSWERED', answer: 'Cọc 10 triệu [1].', answeredAt: new Date() }), 'Question_status_check');
+  await rejects(insert, row({ status: 'NOT_FOUND', answer: 'Không tìm thấy', citations: '[{"index":1}]', cited: [a.doc], answeredAt: new Date() }), 'Question_status_check');
+  await rejects(insert, row({ status: 'FAILED' }), 'Question_status_check');
+  await rejects(insert, row({ citations: '{}' }), 'Question_citations_check');
+  await db.query(insert, row());
+  await rejects(insert, row({ turn: 2 }), 'Question_one_pending_per_conversation_idx');
+  await rejects(insert, row({ status: 'FAILED', error: 'AI_UNAVAILABLE' }), 'Question_conversationId_turnNumber_key');
+  await db.query(insert, row({ turn: 2, status: 'ANSWERED', answer: 'Cọc 10 triệu [1].', citations: '[{"index":1,"source":"chunk"}]', cited: [a.doc], answeredAt: new Date() }));
+  const { count: hits } = await one(`SELECT count(*)::int AS count FROM "Question" WHERE "citedDocumentIds" && ARRAY[$1::uuid]`, [a.doc]);
+  assert.equal(hits, 1);
+  await db.query(`DELETE FROM "Conversation" WHERE "id" = $1`, [conversation]);
+  const { count } = await one(`SELECT count(*)::int AS count FROM "Question" WHERE "userId" = $1`, [a.user]);
+  assert.equal(count, 0, 'deleting a conversation removes its turns');
+});
+
+test('Q&A: conversations and questions go with the account', async () => {
+  const a = await seedUser('a');
+  const conversation = await id(`INSERT INTO "Conversation" ("userId","title","scope","documentId") VALUES ($1,'Hỏi','DOCUMENT',$2)`, [a.user, a.doc]);
+  await db.query(`INSERT INTO "Question" ("userId","conversationId","turnNumber","question") VALUES ($1,$2,1,'Tiền cọc?')`, [a.user, conversation]);
+  await db.query(`INSERT INTO "AIJob" ("userId","kind","idempotencyKey","priority","payload") VALUES ($1,'ANSWER','answer:x',10,'{"questionId":"x"}')`, [a.user]);
+  await db.query(`DELETE FROM "User" WHERE "id" = $1`, [a.user]);
+  const { count } = await one(`SELECT (SELECT count(*) FROM "Conversation") + (SELECT count(*) FROM "Question") AS count`);
+  assert.equal(Number(count), 0);
 });

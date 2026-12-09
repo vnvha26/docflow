@@ -8,6 +8,7 @@ import { documentTypesApi } from '../../lib/document-types';
 import type { DocumentTypeField, DocumentTypeInfo } from '../../lib/document-types';
 import { documentsApi } from '../../lib/documents';
 import type { DocumentSummary } from '../../lib/documents';
+import { openAskChat } from '../../lib/qa';
 import {
   REVIEW_CHANGED, actionLine, announceReviewChange, confidenceLabel, evidenceNote, formatDay, fromForm, highlight, pageLabel, reviewApi, sameForm, toForm,
 } from '../../lib/review';
@@ -302,6 +303,7 @@ export function ReviewPage({ user }: { user: User }) {
         <div className="review-text-head">
           <h2 title={detail.document.title}>{detail.document.title}</h2>
           {detail.document.originalAvailable && summary && <button type="button" className="button-secondary" onClick={() => void openFile()}><Icon name="eye" size={15} />Mở bản gốc</button>}
+          <button type="button" className="button-secondary" onClick={() => openAskChat({ documentId: detail.document.id })}><Icon name="chat" size={15} />Hỏi tài liệu này</button>
         </div>
         {detail.chunks.length === 0 && <p className="review-muted">Tài liệu này không có nội dung chữ đọc được. Bạn vẫn có thể nhập thông tin bằng tay ở bên phải.</p>}
         {detail.chunks.map((chunk) => {
