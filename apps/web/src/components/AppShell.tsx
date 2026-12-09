@@ -4,6 +4,7 @@ import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { authClient } from '../lib/api';
 import type { User } from '../lib/api';
 import { usePendingReviews } from '../features/review/ReviewPage';
+import { ChatWidget } from '../features/qa/ChatWidget';
 import { isTypingTarget } from '../lib/search';
 import { Brand, Icon } from './Brand';
 import './AppShell.css';
@@ -63,7 +64,6 @@ export function AppShell({ user, children }: { user: User; children: ReactNode }
           <NavLink to="/search" className="nav-search" aria-label="Tìm kiếm" title="Tìm kiếm (phím /)"><Icon name="search" size={17} /><span className="nav-label">Tìm kiếm</span></NavLink>
           <NavLink to="/review" aria-label={pending ? `Cần duyệt, ${pending} tài liệu` : 'Cần duyệt'}><Icon name="check" size={17} />Cần duyệt{pending > 0 && <span className="nav-badge">{pending > 99 ? '99+' : pending}</span>}</NavLink>
           <NavLink to="/trash" className="nav-trash" aria-label="Thùng rác"><Icon name="trash" size={17} /><span className="nav-label">Thùng rác</span></NavLink>
-          <NavLink to="/account" className="nav-account"><Icon name="user" size={17} />Tài khoản</NavLink>
         </nav>
       </div>
       <div className="header-right"><span className="personal-tag"><span /> Không gian cá nhân</span>
@@ -91,5 +91,6 @@ export function AppShell({ user, children }: { user: User; children: ReactNode }
       {children}
     </main>
     <footer className="account-footer"><span>© 2026 DocFlow</span><span>Tài liệu gọn. Cuộc sống nhẹ.</span></footer>
+    <ChatWidget user={user} />
   </div>;
 }

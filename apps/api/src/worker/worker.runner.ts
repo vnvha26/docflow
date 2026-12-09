@@ -10,6 +10,7 @@ import { ExtractService } from '../extraction/extract.service';
 import { EmbedService } from '../organize/embed.service';
 import { OrganizeService } from '../organize/organize.service';
 import { ParseService } from '../parsing/parse.service';
+import { QaWorkerService } from '../qa/qa-worker.service';
 import { SummaryService } from '../summary/summary.service';
 
 type Handler = (job: ClaimedJob) => Promise<void>;
@@ -33,6 +34,7 @@ export class WorkerRunner {
     @Inject(OrganizeService) private readonly organizer: OrganizeService,
     @Inject(ClassifyService) private readonly classifier: ClassifyService,
     @Inject(ExtractService) private readonly extractor: ExtractService,
+    @Inject(QaWorkerService) private readonly answers: QaWorkerService,
     @Inject(API_CONFIG) private readonly config: ApiConfig,
   ) {
     this.handlers = {
@@ -43,12 +45,14 @@ export class WorkerRunner {
       ORGANIZE: (job) => this.organizer.handle(job),
       CLASSIFY: (job) => this.classifier.handle(job),
       EXTRACT: (job) => this.extractor.handle(job),
+      ANSWER: (job) => this.answers.handle(job),
     };
     this.onDead = {
       PARSE: (job, code) => this.parser.markFailed(job, code),
       SUMMARIZE: (job, code) => this.summaries.markFailed(job, code),
       EMBED: (job) => this.embeddings.markFailed(job),
       ORGANIZE: (job) => this.organizer.markFailed(job),
+      ANSWER: (job, code) => this.answers.markFailed(job, code),
     };
   }
 

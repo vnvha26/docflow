@@ -7,6 +7,7 @@ import { PrismaService } from '../database/prisma.service';
 import { freeDocumentTitle, freeFolderName } from '../folders/names';
 import { JobQueue } from '../jobs/job-queue.service';
 import { cancelObligations } from '../obligations/obligation-sync';
+import { purgeQuestionsForDocuments, purgeQuestionsForFolders, purgeQuestionsForOriginal } from '../qa/qa-purge';
 import { refreshSearch } from '../search/search-index';
 
 const DOCUMENT_JOBS: JobKind[] = ['PARSE', 'CLASSIFY', 'EXTRACT', 'SUMMARIZE', 'EMBED'];
@@ -300,6 +301,7 @@ export class TrashService {
       data: { fields: {}, evidence: {}, summary: null, confirmedFields: Prisma.DbNull, revision: { increment: 1 } },
     });
     await cancelObligations(transaction, userId, { documentIds });
+    await purgeQuestionsForDocuments(transaction, userId, documentIds);
     await transaction.trashItem.deleteMany({ where: { userId, documentId: { in: documentIds } } });
   }
 
@@ -314,10 +316,13 @@ export class TrashService {
       });
       await transaction.$executeRaw`DELETE FROM "ChunkEmbedding" WHERE "userId" = ${userId}::uuid AND "documentId" = ${item.documentId!}::uuid`;
       await transaction.documentChunk.deleteMany({ where: { userId, documentId: item.documentId! } });
+      await purgeQuestionsForOriginal(transaction, userId, item.documentId!);
       await transaction.document.updateMany({ where: { id: item.documentId!, userId }, data: { originalTrashedAt: null, revision: { increment: 1 } } });
     } else {
       const documents = await transaction.document.findMany({ where: { userId, trashedById: item.id }, select: { id: true } });
       await this.purgeDocuments(transaction, userId, documents.map((document) => document.id));
+      const folders = await transaction.folder.findMany({ where: { userId, trashedById: item.id }, select: { id: true } });
+      await purgeQuestionsForFolders(transaction, userId, folders.map((folder) => folder.id));
       await transaction.folder.updateMany({
         where: { userId, trashedById: item.id }, data: { purgedAt: new Date(), trashedById: null, revision: { increment: 1 } },
       });

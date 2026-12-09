@@ -26,6 +26,7 @@ const CLASSIFY_MAX_JOBS = 5;
 const EXTRACT_MAX_JOBS = 5;
 const SEARCH_INDEX_BATCH = 500;
 const CHUNK_BACKFILL_DOCUMENTS = 20;
+const ORPHAN_QUESTION_MINUTES = 2;
 
 @Injectable()
 export class MaintenanceService {
@@ -304,7 +305,21 @@ export class MaintenanceService {
     return rewrapped;
   }
 
-  async runOnce(): Promise<{ trashPurged: number; deleted: number; removed: number; abandoned: number; rewrapped: number; parseQueued: number; parseFailed: number; summaryQueued: number; embedQueued: number; classifyQueued: number; extractQueued: number; searchIndexed: number }> {
+  async resumeQuestions(limit = 200): Promise<number> {
+    return this.prisma.$executeRaw`
+      UPDATE "Question" q
+      SET "status" = 'FAILED', "errorCode" = 'AI_UNAVAILABLE', "answer" = NULL, "updatedAt" = now()
+      WHERE q."id" IN (
+        SELECT p."id" FROM "Question" p
+        WHERE p."status" = 'PENDING' AND p."updatedAt" < now() - ${ORPHAN_QUESTION_MINUTES}::int * interval '1 minute'
+          AND NOT EXISTS (
+            SELECT 1 FROM "AIJob" j
+            WHERE j."userId" = p."userId" AND j."kind" = 'ANSWER' AND j."status" IN ('QUEUED', 'RUNNING', 'FAILED')
+              AND j."payload"->>'questionId' = p."id"::text)
+        LIMIT ${limit})`;
+  }
+
+  async runOnce(): Promise<{ trashPurged: number; deleted: number; removed: number; abandoned: number; rewrapped: number; parseQueued: number; parseFailed: number; summaryQueued: number; embedQueued: number; classifyQueued: number; extractQueued: number; searchIndexed: number; questionsFailed: number }> {
     const trashPurged = await this.trash.purgeExpired();
     const { deleted } = await this.retention.deletePendingBlobs();
     const removed = await this.retention.sweepPurged();
@@ -316,8 +331,9 @@ export class MaintenanceService {
     const classifyQueued = await this.resumeClassifications();
     const extractQueued = await this.resumeExtractions();
     const searchIndexed = await this.resumeSearchIndex();
+    const questionsFailed = await this.resumeQuestions();
     return {
-      trashPurged, deleted, removed, abandoned, rewrapped, parseQueued: parse.queued, parseFailed: parse.failed, summaryQueued, embedQueued, classifyQueued, extractQueued, searchIndexed,
+      trashPurged, deleted, removed, abandoned, rewrapped, parseQueued: parse.queued, parseFailed: parse.failed, summaryQueued, embedQueued, classifyQueued, extractQueued, searchIndexed, questionsFailed,
     };
   }
 }

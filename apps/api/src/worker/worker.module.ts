@@ -7,12 +7,13 @@ import { ExtractionModule } from '../extraction/extraction.module';
 import { JobsModule } from '../jobs/jobs.module';
 import { OrganizeModule } from '../organize/organize.module';
 import { ParsingModule } from '../parsing/parsing.module';
+import { QaModule } from '../qa/qa.module';
 import { RetentionModule } from '../retention/retention.module';
 import { SummaryModule } from '../summary/summary.module';
 import { WorkerRunner } from './worker.runner';
 
 @Module({
-  imports: [SettingsModule, DatabaseModule, JobsModule, CryptoModule, RetentionModule, ParsingModule, AiModule, SummaryModule, OrganizeModule, ExtractionModule],
+  imports: [SettingsModule, DatabaseModule, JobsModule, CryptoModule, RetentionModule, ParsingModule, AiModule, SummaryModule, OrganizeModule, ExtractionModule, QaModule],
   providers: [WorkerRunner],
 })
 export class WorkerModule {}

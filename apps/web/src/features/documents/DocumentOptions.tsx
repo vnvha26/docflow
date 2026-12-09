@@ -4,6 +4,7 @@ import { Icon } from '../../components/Brand';
 import { ApiError, StaleSessionError } from '../../lib/api';
 import { documentsApi, isProcessing } from '../../lib/documents';
 import type { DocumentSummary } from '../../lib/documents';
+import { openAskChat } from '../../lib/qa';
 import { openOriginal } from './original-file';
 
 type Layer = 'original' | 'all';
@@ -92,6 +93,7 @@ export function DocumentOptions({ document, onChange, onRemove, onRename, onMove
       <button type="button" className="text-button menu-item" onClick={() => leave(onRename)}>Đổi tên…</button>
       <button type="button" className="text-button menu-item" onClick={() => leave(onMove)}>Chuyển tới…</button>
       <Link className="text-button menu-item" to={`/review?doc=${document.id}`}>Thông tin & nhắc hạn…</Link>
+      <button type="button" className="text-button menu-item" onClick={() => leave(() => openAskChat({ documentId: document.id }))}>Hỏi tài liệu này…</button>
       {document.originalAvailable && <button type="button" className="text-button menu-item" onClick={download} disabled={downloading}>
         {downloading ? 'Đang tải…' : 'Tải bản gốc'}
       </button>}

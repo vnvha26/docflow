@@ -2,6 +2,7 @@ import { ConflictException, Inject, Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { lockUserFiles } from '../database/locks';
 import { PrismaService } from '../database/prisma.service';
+import { purgeQuestionsForPurged } from '../qa/qa-purge';
 import { ObjectStorage } from '../storage/object-storage';
 
 export class DocumentUnavailableError extends ConflictException {
@@ -50,7 +51,8 @@ export class RetentionService {
       FROM "Document" d
       WHERE m."documentId" = d."id" AND ${purged}
         AND (m."summary" IS NOT NULL OR jsonb_path_exists(m."evidence", '$.*.quote'))`;
-    return chunks + summaries + embeddings + chunkVectors + search + metadata;
+    const questions = await purgeQuestionsForPurged(db, userId);
+    return chunks + summaries + embeddings + chunkVectors + search + metadata + questions;
   }
 
   async deletePendingBlobs(userId?: string, limit = 200): Promise<{ deleted: number; failed: number }> {

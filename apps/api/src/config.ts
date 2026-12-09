@@ -66,9 +66,19 @@ export interface ApiConfig {
   organize: OrganizeConfig;
   extraction: ExtractionConfig;
   search: SearchConfig;
+  qa: QaConfig;
 }
 
 export interface SearchConfig { semanticMin: number; embedTimeoutMs: number }
+
+export interface QaConfig {
+  maxPerHour: number;
+  topChunks: number;
+  contextMaxChars: number;
+  historyTurns: number;
+  semanticMin: number;
+  embedTimeoutMs: number;
+}
 
 export interface ExtractionConfig { classifyMin: number }
 
@@ -91,6 +101,23 @@ export function readSearchConfig(env: NodeJS.ProcessEnv): SearchConfig {
   return {
     semanticMin: ratio(env.SEARCH_SEMANTIC_MIN, 0.35, 'SEARCH_SEMANTIC_MIN'),
     embedTimeoutMs: positiveNumber(env.SEARCH_EMBED_TIMEOUT_MS, 2_500, 'SEARCH_EMBED_TIMEOUT_MS'),
+  };
+}
+
+function integerIn(value: string | undefined, fallback: number, min: number, max: number, name: string): number {
+  const parsed = Number(value?.trim() || fallback);
+  if (!Number.isInteger(parsed) || parsed < min || parsed > max) throw new Error(`${name} phải là số nguyên từ ${min} đến ${max}.`);
+  return parsed;
+}
+
+export function readQaConfig(env: NodeJS.ProcessEnv): QaConfig {
+  return {
+    maxPerHour: integerIn(env.QA_MAX_PER_HOUR, 40, 1, 10_000, 'QA_MAX_PER_HOUR'),
+    topChunks: integerIn(env.QA_TOP_CHUNKS, 8, 1, 20, 'QA_TOP_CHUNKS'),
+    contextMaxChars: integerIn(env.QA_CONTEXT_MAX_CHARS, 12_000, 2_000, 60_000, 'QA_CONTEXT_MAX_CHARS'),
+    historyTurns: integerIn(env.QA_HISTORY_TURNS, 3, 0, 10, 'QA_HISTORY_TURNS'),
+    semanticMin: ratio(env.QA_SEMANTIC_MIN, 0.35, 'QA_SEMANTIC_MIN'),
+    embedTimeoutMs: positiveNumber(env.QA_EMBED_TIMEOUT_MS, 5_000, 'QA_EMBED_TIMEOUT_MS'),
   };
 }
 
@@ -257,6 +284,7 @@ export function readConfig(env: NodeJS.ProcessEnv): ApiConfig {
     organize: readOrganizeConfig(env),
     extraction: readExtractionConfig(env),
     search: readSearchConfig(env),
+    qa: readQaConfig(env),
   };
 }
 

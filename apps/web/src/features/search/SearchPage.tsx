@@ -14,6 +14,7 @@ import {
   searchApi, sourceLabels, splitHighlights, stateFromParams, toRequest,
 } from '../../lib/search';
 import type { DatePreset, Range, SearchItem, SearchResult, SearchState } from '../../lib/search';
+import { openAskChat } from '../../lib/qa';
 import { FilterMenu } from '../documents/TypeFilterMenu';
 import { openOriginal } from '../documents/original-file';
 import { SummaryDialog } from '../documents/SummaryDialog';
@@ -300,6 +301,7 @@ function SearchCard({ item, types, folders, opening, onOpen, onSummary }: CardPr
       <div className="search-actions">
         {viewable && <button type="button" className="button-secondary" onClick={onOpen} disabled={opening}><Icon name="eye" size={15} />Mở bản gốc</button>}
         <button type="button" className="button-secondary" onClick={onSummary}><Icon name="summary" size={15} />Xem tóm tắt</button>
+        <button type="button" className="button-secondary" onClick={() => openAskChat({ documentId: document.id })}><Icon name="chat" size={15} />Hỏi tài liệu này</button>
         {match?.chunkId
           ? <Link className="button-secondary" to={`/review?doc=${document.id}&chunk=${match.chunkId}`}><Icon name="file" size={15} />Xem đúng đoạn</Link>
           : <Link className="button-secondary" to={`/review?doc=${document.id}`}><Icon name="file" size={15} />Thông tin & nhắc hạn</Link>}

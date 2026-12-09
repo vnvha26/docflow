@@ -109,6 +109,21 @@ enum JobKind {
   EMBED
   PURGE
   ORGANIZE
+  ANSWER
+}
+
+enum QuestionStatus {
+  PENDING
+  ANSWERED
+  NOT_FOUND
+  FAILED
+}
+
+enum QuestionScope {
+  ALL
+  DOCUMENT
+  DOC_TYPE
+  FOLDER
 }
 
 enum JobStatus {
@@ -181,6 +196,8 @@ model User {
   documentEmbeddings  DocumentEmbedding[]
   folderEmbeddings    FolderEmbedding[]
   folderSuggestions   FolderSuggestion[]
+  conversations       Conversation[]
+  questions           Question[]
 }
 
 model Session {
@@ -269,6 +286,7 @@ model Document {
   summaries         Summary[]
   embeddings        DocumentEmbedding[]
   folderSuggestions FolderSuggestion[]
+  conversations     Conversation[]
 
   @@unique([id, userId])
   @@index([userId, createdAt(sort: Desc)])
@@ -289,14 +307,15 @@ model Folder {
   createdAt   DateTime  @default(now()) @db.Timestamptz(3)
   updatedAt   DateTime  @default(now()) @updatedAt @db.Timestamptz(3)
 
-  user       User               @relation(fields: [userId], references: [id], onDelete: Cascade)
-  parent     Folder?            @relation("FolderTree", fields: [parentId, userId], references: [id, userId], onDelete: NoAction)
-  children   Folder[]           @relation("FolderTree")
-  documents  Document[]
-  trashItems TrashItem[]
-  embeddings FolderEmbedding[]
-  suggested  FolderSuggestion[] @relation("SuggestionFolder")
-  parentOf   FolderSuggestion[] @relation("SuggestionParent")
+  user          User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  parent        Folder?            @relation("FolderTree", fields: [parentId, userId], references: [id, userId], onDelete: NoAction)
+  children      Folder[]           @relation("FolderTree")
+  documents     Document[]
+  trashItems    TrashItem[]
+  embeddings    FolderEmbedding[]
+  suggested     FolderSuggestion[] @relation("SuggestionFolder")
+  parentOf      FolderSuggestion[] @relation("SuggestionParent")
+  conversations Conversation[]
 
   @@unique([id, userId])
   @@index([userId, parentId])
@@ -766,6 +785,7 @@ model AIJob {
   version  DocumentVersion? @relation(fields: [versionId, documentId], references: [id, documentId], onDelete: Cascade)
 
   @@index([userId, status])
+  @@index([userId, kind, createdAt(sort: Desc)])
   @@index([documentId])
   @@index([versionId])
 }
@@ -784,4 +804,53 @@ model OutboxEvent {
   createdAt     DateTime  @default(now()) @db.Timestamptz(3)
 
   @@index([aggregateType, aggregateId])
+}
+
+model Conversation {
+  id         String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId     String        @db.Uuid
+  title      String        @db.VarChar(120)
+  scope      QuestionScope @default(ALL)
+  documentId String?       @db.Uuid
+  docType    String?       @db.VarChar(64)
+  folderId   String?       @db.Uuid
+  createdAt  DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt  DateTime      @default(now()) @updatedAt @db.Timestamptz(3)
+
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  document  Document?  @relation(fields: [documentId, userId], references: [id, userId], onDelete: Cascade)
+  folder    Folder?    @relation(fields: [folderId, userId], references: [id, userId], onDelete: Cascade)
+  questions Question[]
+
+  @@unique([id, userId])
+  @@index([userId, updatedAt(sort: Desc), id(sort: Desc)])
+}
+
+model Question {
+  id               String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  conversationId   String         @db.Uuid
+  userId           String         @db.Uuid
+  turnNumber       Int
+  question         String
+  rewrittenQuery   String?
+  status           QuestionStatus @default(PENDING)
+  answer           String?
+  citations        Json           @default("[]")
+  citedDocumentIds String[]       @default([]) @db.Uuid
+  retrievalMode    String?        @db.VarChar(16)
+  model            String?        @db.VarChar(128)
+  promptVersion    String?        @db.VarChar(32)
+  errorCode        String?        @db.VarChar(64)
+  latencyMs        Int?
+  promptTokens     Int?
+  outputTokens     Int?
+  createdAt        DateTime       @default(now()) @db.Timestamptz(3)
+  answeredAt       DateTime?      @db.Timestamptz(3)
+  updatedAt        DateTime       @default(now()) @updatedAt @db.Timestamptz(3)
+
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  conversation Conversation @relation(fields: [conversationId, userId], references: [id, userId], onDelete: Cascade)
+
+  @@unique([conversationId, turnNumber])
+  @@index([userId, createdAt(sort: Desc), id(sort: Desc)])
 }
