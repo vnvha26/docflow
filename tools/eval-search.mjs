@@ -64,7 +64,16 @@ const QUERIES = [
   ['hóa đơn tiện ích phải trả', ['dien', 'nuoc', 'mang']],
   ['việc cần gia hạn', ['tenmien', 'xemay', 'dangkiem']],
   ['nghỉ phép năm', ['laodong']],
+  ['hop dogn thue nha', ['thue'], 'typo'],
+  ['bao hanh laptpo', ['laptop'], 'typo'],
+  ['hoa don tien dein', ['dien'], 'typo'],
+  ['cuoc internt', ['mang'], 'typo'],
+  ['Vietnam Airlnes', ['ve'], 'typo'],
+  ['sức khỏe gia đình', ['khambenh', 'donthuoc'], 'folder'],
+  ['xe cộ', ['xemay', 'dangkiem'], 'folder'],
 ];
+
+const FOLDERS = { 'Sức khỏe gia đình': ['khambenh', 'donthuoc'], 'Xe cộ': ['xemay', 'dangkiem'] };
 
 async function request(path, { method = 'GET', token, body, form } = {}) {
   const headers = { origin };
@@ -111,6 +120,14 @@ async function main() {
       if (uploaded.status !== 201 && uploaded.status !== 200) throw new Error(`Tải ${name} thất bại (${uploaded.status}).`);
       ids[key] = uploaded.body.document.id;
     }
+    for (const [name, keys] of Object.entries(FOLDERS)) {
+      const created = await request('/api/folders', { method: 'POST', token, body: { name } });
+      if (created.status !== 201 && created.status !== 200) throw new Error(`Tạo thư mục ${name} thất bại (${created.status}).`);
+      for (const key of keys) {
+        const moved = await request(`/api/documents/${ids[key]}`, { method: 'PATCH', token, body: { folderId: created.body.folder.id } });
+        if (moved.status !== 200) throw new Error(`Chuyển ${key} vào ${name} thất bại (${moved.status}).`);
+      }
+    }
     const keyOf = Object.fromEntries(Object.entries(ids).map(([key, id]) => [id, key]));
     const started = Date.now();
     const timeoutMs = Number(process.env.EVAL_WAIT_MS ?? 30 * 60_000);
@@ -126,12 +143,13 @@ async function main() {
     token = await session();
 
     const modes = ['keyword', 'hybrid'];
-    const report = { createdAt: new Date().toISOString(), documents: Object.keys(ids).length, queries: QUERIES.length, modes: {}, perQuery: [] };
+    const report = { createdAt: new Date().toISOString(), documents: Object.keys(ids).length, queries: QUERIES.length, modes: {}, groups: {}, perQuery: [] };
     for (const mode of modes) {
       const coldLatencies = [];
       const latencies = [];
       let recall5 = 0; let recall10 = 0; let mrr = 0; let hit1 = 0; let degraded = 0;
-      for (const [query, expected] of QUERIES) {
+      const groups = {};
+      for (const [query, expected, group = 'base'] of QUERIES) {
         const coldAt = performance.now();
         await request(`/api/search?${new URLSearchParams({ q: query, mode, limit: '10' })}`, { token });
         coldLatencies.push(performance.now() - coldAt);
@@ -144,7 +162,9 @@ async function main() {
         const within = (k) => expected.filter((key) => ranked.slice(0, k).includes(key)).length / expected.length;
         const first = ranked.findIndex((key) => expected.includes(key));
         recall5 += within(5); recall10 += within(10); mrr += first >= 0 ? 1 / (first + 1) : 0; hit1 += first === 0 ? 1 : 0;
-        report.perQuery.push({ mode, query, expected, top5: ranked.slice(0, 5), firstRelevant: first >= 0 ? first + 1 : null });
+        const bucket = groups[group] ??= { n: 0, recall5: 0, mrr: 0, hit1: 0 };
+        bucket.n += 1; bucket.recall5 += within(5); bucket.mrr += first >= 0 ? 1 / (first + 1) : 0; bucket.hit1 += first === 0 ? 1 : 0;
+        report.perQuery.push({ mode, group, query, expected, top5: ranked.slice(0, 5), firstRelevant: first >= 0 ? first + 1 : null, corrections: response.body.corrections ?? [] });
       }
       const n = QUERIES.length;
       report.modes[mode] = {
@@ -152,10 +172,16 @@ async function main() {
         coldP50Ms: Math.round(percentile(coldLatencies, 50)), coldP95Ms: Math.round(percentile(coldLatencies, 95)),
         p50Ms: Math.round(percentile(latencies, 50)), p95Ms: Math.round(percentile(latencies, 95)), degraded,
       };
+      for (const [group, bucket] of Object.entries(groups)) {
+        report.groups[`${mode}/${group}`] = {
+          queries: bucket.n, recallAt5: +(bucket.recall5 / bucket.n).toFixed(3), mrr: +(bucket.mrr / bucket.n).toFixed(3), hitAt1: +(bucket.hit1 / bucket.n).toFixed(3),
+        };
+      }
     }
     console.table(report.modes);
-    for (const row of report.perQuery.filter((item) => item.mode === 'hybrid' && item.firstRelevant !== 1)) {
-      console.log(`hybrid · "${row.query}" → hạng ${row.firstRelevant ?? 'không thấy'} (top: ${row.top5.join(', ')})`);
+    console.table(report.groups);
+    for (const row of report.perQuery.filter((item) => item.firstRelevant !== 1)) {
+      console.log(`${row.mode} · "${row.query}" → hạng ${row.firstRelevant ?? 'không thấy'} (top: ${row.top5.join(', ')})`);
     }
     await mkdir(new URL('docs/eval/', root), { recursive: true });
     const file = new URL(`docs/eval/search-${report.createdAt.slice(0, 10)}.json`, root);

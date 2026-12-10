@@ -1,4 +1,5 @@
 import { HttpStatus, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { refreshSearchInFolders } from '../search/search-index';
 import { Prisma } from '@prisma/client';
 import { fieldError } from '../common/field-error';
 import { lockUserFiles } from '../database/locks';
@@ -97,6 +98,7 @@ export class FoldersService {
         data: { name: free.name, parentId, ...(purpose === undefined ? {} : { purpose }), revision: { increment: 1 } },
         select: FOLDER_SELECT,
       });
+      if (free.name !== current.name || parentId !== current.parentId) await refreshSearchInFolders(transaction, userId, [current.id]);
       return { folder: toSummary(row), renamed: free.renamed };
     });
   }

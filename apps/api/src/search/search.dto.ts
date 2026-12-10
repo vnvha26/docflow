@@ -17,6 +17,8 @@ export const SEARCH_MODES = ['hybrid', 'keyword'] as const;
 export const DATE_SCOPES = ['business', 'uploaded'] as const;
 export const CURRENCIES = ['VND', 'USD'] as const;
 export const MAX_AMOUNT = 1e15;
+export const SEARCH_SORTS = ['relevance', 'newest', 'oldest', 'amountDesc', 'amountAsc'] as const;
+export type SearchSort = (typeof SEARCH_SORTS)[number];
 
 export class SearchQuery {
   @ApiPropertyOptional({ maxLength: 300, description: 'Từ khóa, có dấu hoặc không dấu. Bỏ trống = chỉ lọc.' })
@@ -30,6 +32,11 @@ export class SearchQuery {
   @IsOptional()
   @IsIn(SEARCH_MODES, { message: 'Chế độ tìm không hợp lệ.' })
   mode?: (typeof SEARCH_MODES)[number];
+
+  @ApiPropertyOptional({ enum: SEARCH_SORTS, description: 'Mặc định: relevance khi có từ khóa, newest khi không có.' })
+  @IsOptional()
+  @IsIn(SEARCH_SORTS, { message: 'Cách sắp xếp không hợp lệ.' })
+  sort?: SearchSort;
 
   @ApiPropertyOptional({ description: 'Mã loại tài liệu, hoặc UNCLASSIFIED.' })
   @IsOptional()

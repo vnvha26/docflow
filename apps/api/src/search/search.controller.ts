@@ -11,6 +11,11 @@ const resultSchema = {
   type: 'object',
   properties: {
     mode: { type: 'string', enum: ['keyword', 'hybrid'] },
+    sort: { type: 'string', enum: ['relevance', 'newest', 'oldest', 'amountDesc', 'amountAsc'], description: 'Cách sắp xếp đã áp dụng.' },
+    corrections: {
+      type: 'array', description: 'Các từ gõ sai đã được tìm thêm theo từ gần nhất trong tài liệu của chính người dùng.',
+      items: { type: 'object', properties: { from: { type: 'string' }, to: { type: 'string' } } },
+    },
     semanticDegraded: { type: 'boolean', description: 'true khi tìm theo ý nghĩa tạm không dùng được và chỉ có kết quả theo từ khóa.' },
     totalHint: { type: 'integer', nullable: true, description: 'Tổng số kết quả khớp (khi có từ khóa).' },
     items: {
