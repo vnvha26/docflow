@@ -4,7 +4,7 @@ import { AccessTokenGuard, AuthOriginGuard } from '../auth/auth.guards';
 import { AuthRequest } from '../auth/auth.types';
 import { RestoreResult, TrashEntry, TrashService } from '../retention/trash.service';
 
-const KINDS = ['DOCUMENT', 'FOLDER', 'ORIGINAL'];
+const KINDS = ['DOCUMENT', 'FOLDER'];
 const entrySchema = {
   type: 'object',
   properties: {

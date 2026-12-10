@@ -171,9 +171,9 @@ export class QaWorkerService {
   private async liveSources(db: Prisma.TransactionClient, userId: string, sources: QaSource[]): Promise<QaSource[]> {
     const ids = [...new Set(sources.map((source) => source.documentId))];
     const live = await db.document.findMany({
-      where: { userId, id: { in: ids }, deletedAt: null, purgedAt: null }, select: { id: true, originalTrashedAt: true },
+      where: { userId, id: { in: ids }, deletedAt: null, purgedAt: null }, select: { id: true },
     });
-    const state = new Map(live.map((row) => [row.id, row.originalTrashedAt]));
-    return sources.filter((source) => state.has(source.documentId) && (source.kind !== 'chunk' || state.get(source.documentId) === null));
+    const alive = new Set(live.map((row) => row.id));
+    return sources.filter((source) => alive.has(source.documentId));
   }
 }

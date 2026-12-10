@@ -34,18 +34,17 @@ test('several files: progress while uploading, then counts with the reason for e
   });
 });
 
-test('duplicates: waiting for a choice, then supplemented, restored or skipped', () => {
+test('duplicates: waiting for a choice, then restored or skipped', () => {
   const asking: UploadItem = { key: 'a', name: 'a.pdf', state: 'asking' };
   assert.deepEqual(summarizeUploads([asking]), { tone: 'warn', text: 'Tệp “a.pdf” đã có trong thư viện; đang chờ bạn chọn cách xử lý.', details: [] });
   assert.equal(summarizeUploads([asking, item('b', 'done'), { ...asking, key: 'c', name: 'c.pdf' }])?.text, '2 tệp đã có trong thư viện; đang chờ bạn chọn cách xử lý.');
   assert.equal(summarizeUploads([asking, item('b', 'uploading')])?.tone, 'busy', 'uploads still running come first');
-  assert.equal(summarizeUploads([{ key: 'a', name: 'a.pdf', state: 'supplemented', target: 'Hợp đồng' }])?.text, 'Đã bổ sung bản gốc cho “Hợp đồng”.');
   assert.equal(summarizeUploads([{ key: 'a', name: 'a.pdf', state: 'restored', target: 'Hợp đồng' }])?.text, 'Đã khôi phục “Hợp đồng” từ thùng rác, không cần tải lại.');
   assert.deepEqual(summarizeUploads([
-    item('a', 'done'), { key: 'b', name: 'b.pdf', state: 'supplemented', target: 'Hợp đồng' }, { key: 'c', name: 'c.pdf', state: 'restored', target: 'Hóa đơn' }, item('d', 'duplicate'),
+    item('a', 'done'), { key: 'c', name: 'c.pdf', state: 'restored', target: 'Hóa đơn' }, item('d', 'duplicate'),
   ]), {
-    tone: 'done', text: 'Đã tải lên 1 tệp · bổ sung bản gốc cho 1 tài liệu · khôi phục 1 mục từ thùng rác · bỏ qua 1 tệp đã có.',
-    details: ['“b.pdf”: bổ sung bản gốc cho “Hợp đồng”.', '“c.pdf”: khôi phục “Hóa đơn” từ thùng rác.'],
+    tone: 'done', text: 'Đã tải lên 1 tệp · khôi phục 1 mục từ thùng rác · bỏ qua 1 tệp đã có.',
+    details: ['“c.pdf”: khôi phục “Hóa đơn” từ thùng rác.'],
   });
   assert.equal(summarizeUploads([item('a', 'duplicate'), item('b', 'duplicate')])?.text, 'Bỏ qua 2 tệp đã có.');
 });

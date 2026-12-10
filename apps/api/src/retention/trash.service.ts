@@ -1,4 +1,4 @@
-import { ConflictException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { JobKind, Prisma, TrashKind } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { API_CONFIG, ApiConfig } from '../config';
@@ -7,7 +7,7 @@ import { PrismaService } from '../database/prisma.service';
 import { freeDocumentTitle, freeFolderName } from '../folders/names';
 import { JobQueue } from '../jobs/job-queue.service';
 import { cancelObligations } from '../obligations/obligation-sync';
-import { purgeQuestionsForDocuments, purgeQuestionsForFolders, purgeQuestionsForOriginal } from '../qa/qa-purge';
+import { purgeQuestionsForDocuments, purgeQuestionsForFolders } from '../qa/qa-purge';
 import { refreshSearch } from '../search/search-index';
 
 const DOCUMENT_JOBS: JobKind[] = ['PARSE', 'CLASSIFY', 'EXTRACT', 'SUMMARIZE', 'EMBED'];
@@ -34,7 +34,6 @@ export interface RestoreResult {
   moved: boolean;
   folderId: string | null;
   location: string | null;
-  inTrash?: boolean;
 }
 
 interface FolderNode { id: string; parentId: string | null; name: string; deletedAt: Date | null; purgedAt: Date | null; trashedById: string | null }
@@ -140,33 +139,6 @@ export class TrashService {
     });
   }
 
-  async trashOriginal(userId: string, documentId: string): Promise<void> {
-    await this.prisma.$transaction(async (transaction) => {
-      await lockUserFiles(transaction, userId);
-      const document = await transaction.document.findFirst({
-        where: { id: documentId, userId, deletedAt: null },
-        select: {
-          id: true, title: true, folderId: true, originalTrashedAt: true,
-          versions: { orderBy: { number: 'desc' }, take: 1, select: { id: true, parseState: true } },
-        },
-      });
-      const version = document?.versions[0];
-      if (!document || !version) throw new NotFoundException('Không tìm thấy tài liệu.');
-      const original = document.originalTrashedAt ? 0 : await transaction.fileCopy.count({
-        where: { userId, documentId, versionId: version.id, kind: 'ENCRYPTED_COPY', state: 'AVAILABLE' },
-      });
-      if (!original) throw new NotFoundException('Tài liệu này không có bản gốc để xóa.');
-      if (version.parseState === 'PENDING' || version.parseState === 'PROCESSING') {
-        throw new ConflictException('Tài liệu đang được đọc nội dung. Hãy chờ xử lý xong rồi xóa bản gốc.');
-      }
-      const nodes = await this.folders(transaction, userId);
-      await transaction.document.update({ where: { id: document.id }, data: { originalTrashedAt: new Date(), revision: { increment: 1 } } });
-      await transaction.trashItem.create({
-        data: { userId, kind: 'ORIGINAL', documentId: document.id, name: document.title, location: labelOf(nodes, document.folderId), expiresAt: this.expiry() },
-      });
-    });
-  }
-
   async trashFolder(userId: string, folderId: string): Promise<{ documentCount: number; folderCount: number }> {
     return this.prisma.$transaction(async (transaction) => {
       await lockUserFiles(transaction, userId);
@@ -255,17 +227,6 @@ export class TrashService {
         result = await this.reviveFolder(transaction, userId, nodes, item.id, item.folderId!);
       } else if (item.kind === 'DOCUMENT') {
         result = await this.reviveDocument(transaction, userId, nodes, item.documentId!);
-      } else {
-        const changed = await transaction.document.updateMany({
-          where: { id: item.documentId!, userId, purgedAt: null, originalTrashedAt: { not: null } }, data: { originalTrashedAt: null, revision: { increment: 1 } },
-        });
-        const document = await transaction.document.findFirst({ where: { id: item.documentId!, userId }, select: { title: true, folderId: true, deletedAt: true } });
-        if (changed.count && document) {
-          result = {
-            kind: 'ORIGINAL', name: document.title, renamed: false, moved: false, folderId: document.folderId, location: labelOf(nodes, document.folderId),
-            inTrash: document.deletedAt !== null,
-          };
-        }
       }
       await transaction.trashItem.deleteMany({ where: { id: item.id } });
       if (!result) throw new NotFoundException('Mục này không còn trong thùng rác.');
@@ -279,7 +240,7 @@ export class TrashService {
     const now = new Date();
     await transaction.document.updateMany({ where: { id: { in: documentIds }, userId, deletedAt: null }, data: { deletedAt: now } });
     await transaction.document.updateMany({
-      where: { id: { in: documentIds }, userId }, data: { purgedAt: now, trashedById: null, originalTrashedAt: null, revision: { increment: 1 } },
+      where: { id: { in: documentIds }, userId }, data: { purgedAt: now, trashedById: null, revision: { increment: 1 } },
     });
     await transaction.fileCopy.updateMany({
       where: { userId, documentId: { in: documentIds }, state: { in: [...LIVE] } },
@@ -308,16 +269,6 @@ export class TrashService {
   private async purgeItem(transaction: Tx, userId: string, item: { id: string; kind: TrashKind; documentId: string | null; folderId: string | null }): Promise<void> {
     if (item.kind === 'DOCUMENT') {
       await this.purgeDocuments(transaction, userId, [item.documentId!]);
-    } else if (item.kind === 'ORIGINAL') {
-      const now = new Date();
-      await transaction.fileCopy.updateMany({
-        where: { userId, documentId: item.documentId!, kind: 'ENCRYPTED_COPY', state: { in: [...LIVE] } },
-        data: { state: 'DELETE_PENDING', deleteRequestedAt: now, revision: { increment: 1 } },
-      });
-      await transaction.$executeRaw`DELETE FROM "ChunkEmbedding" WHERE "userId" = ${userId}::uuid AND "documentId" = ${item.documentId!}::uuid`;
-      await transaction.documentChunk.deleteMany({ where: { userId, documentId: item.documentId! } });
-      await purgeQuestionsForOriginal(transaction, userId, item.documentId!);
-      await transaction.document.updateMany({ where: { id: item.documentId!, userId }, data: { originalTrashedAt: null, revision: { increment: 1 } } });
     } else {
       const documents = await transaction.document.findMany({ where: { userId, trashedById: item.id }, select: { id: true } });
       await this.purgeDocuments(transaction, userId, documents.map((document) => document.id));

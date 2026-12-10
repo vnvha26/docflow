@@ -18,14 +18,6 @@ export async function purgeQuestionsForDocuments(db: Db, userId: string, documen
   return conversations + questions + (questions ? await removeEmptyConversations(db, userId) : 0);
 }
 
-export async function purgeQuestionsForOriginal(db: Db, userId: string, documentId: string): Promise<number> {
-  const questions = await db.$executeRaw`
-    DELETE FROM "Question"
-    WHERE "userId" = ${userId}::uuid AND "citedDocumentIds" @> ARRAY[${documentId}::uuid]
-      AND jsonb_path_exists("citations", '$[*] ? (@.source == "chunk" && @.documentId == $id)', jsonb_build_object('id', ${documentId}::text))`;
-  return questions + (questions ? await removeEmptyConversations(db, userId) : 0);
-}
-
 export async function purgeQuestionsForFolders(db: Db, userId: string, folderIds: readonly string[]): Promise<number> {
   if (!folderIds.length) return 0;
   return db.$executeRaw`

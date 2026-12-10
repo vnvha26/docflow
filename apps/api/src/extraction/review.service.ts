@@ -160,7 +160,7 @@ export class ReviewService {
     const document = await this.prisma.document.findFirst({
       where: { id: documentId, userId, deletedAt: null },
       select: {
-        id: true, title: true, typeCode: true, revision: true, originalTrashedAt: true,
+        id: true, title: true, typeCode: true, revision: true,
         versions: { orderBy: { number: 'desc' }, take: 1, select: { id: true, mimeType: true, parseState: true, pageCount: true } },
         fileCopies: { where: { kind: 'ENCRYPTED_COPY', state: 'AVAILABLE' }, select: { versionId: true } },
         user: { select: { timezone: true } },
@@ -200,7 +200,7 @@ export class ReviewService {
       document: {
         id: document.id, title: document.title, typeCode: document.typeCode, revision: document.revision.toString(), mimeType: version.mimeType,
         status: version.parseState, pageCount: version.pageCount,
-        originalAvailable: document.originalTrashedAt === null && document.fileCopies.some((copy) => copy.versionId === version.id),
+        originalAvailable: document.fileCopies.some((copy) => copy.versionId === version.id),
       },
       extracting: extracting > 0,
       pending: pending ? toMetadata(pending) : null,

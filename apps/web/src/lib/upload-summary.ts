@@ -1,4 +1,4 @@
-export type UploadState = 'waiting' | 'uploading' | 'asking' | 'done' | 'supplemented' | 'restored' | 'duplicate' | 'error';
+export type UploadState = 'waiting' | 'uploading' | 'asking' | 'done' | 'restored' | 'duplicate' | 'error';
 
 export interface UploadItem { key: string; name: string; state: UploadState; progress?: number; message?: string; savedAs?: string; target?: string }
 
@@ -32,7 +32,6 @@ export function summarizeUploads(items: readonly UploadItem[]): UploadSummary | 
     return { tone: 'warn', text, details: [] };
   }
   const saved = items.filter((item) => item.state === 'done');
-  const supplemented = items.filter((item) => item.state === 'supplemented');
   const restored = items.filter((item) => item.state === 'restored');
   const skipped = items.filter((item) => item.state === 'duplicate');
   const failed = items.filter((item) => item.state === 'error');
@@ -45,7 +44,6 @@ export function summarizeUploads(items: readonly UploadItem[]): UploadSummary | 
       return { tone: 'done', text: `Đã tải lên tệp ${quoted(item.name)}, lưu với tên ${quoted(item.savedAs)} vì tên này đã có trong thư mục.`, details: [] };
     }
     if (item.state === 'done') return { tone: 'done', text: `Đã tải lên tệp ${quoted(item.name)}.`, details: [] };
-    if (item.state === 'supplemented') return { tone: 'done', text: `Đã bổ sung bản gốc cho ${target(item)}.`, details: [] };
     if (item.state === 'restored') return { tone: 'done', text: `Đã khôi phục ${target(item)} từ thùng rác, không cần tải lại.`, details: [] };
     if (item.state === 'duplicate') return { tone: 'done', text: `Không tải ${quoted(item.name)} vì đã có trong thư viện.`, details: [] };
     return { tone: 'error', text: `Không tải lên được ${quoted(item.name)}: ${reason(item)}`, details: [] };
@@ -53,7 +51,6 @@ export function summarizeUploads(items: readonly UploadItem[]): UploadSummary | 
 
   const parts: string[] = [];
   if (saved.length) parts.push(`Đã tải lên ${saved.length} tệp`);
-  if (supplemented.length) parts.push(`bổ sung bản gốc cho ${supplemented.length} tài liệu`);
   if (restored.length) parts.push(`khôi phục ${restored.length} mục từ thùng rác`);
   if (skipped.length) parts.push(`bỏ qua ${skipped.length} tệp đã có`);
   if (failed.length) parts.push(parts.length ? `${failed.length} tệp lỗi` : `Không tải lên được ${failed.length} tệp`);
@@ -64,7 +61,6 @@ export function summarizeUploads(items: readonly UploadItem[]): UploadSummary | 
     details: [
       ...failed.map((item) => `${quoted(item.name)}: ${reason(item)}`),
       ...saved.filter((item) => item.savedAs).map((item) => `${quoted(item.name)}: lưu với tên ${quoted(item.savedAs!)} vì tên đã có trong thư mục.`),
-      ...supplemented.map((item) => `${quoted(item.name)}: bổ sung bản gốc cho ${target(item)}.`),
       ...restored.map((item) => `${quoted(item.name)}: khôi phục ${target(item)} từ thùng rác.`),
     ],
   };

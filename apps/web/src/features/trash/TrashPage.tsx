@@ -11,7 +11,7 @@ import './trash.css';
 
 const dateFormat = new Intl.DateTimeFormat('vi-VN', { dateStyle: 'medium', timeStyle: 'short' });
 const failureMessage = (failure: unknown, fallback: string) => failure instanceof ApiError ? failure.message : fallback;
-const icons = { DOCUMENT: 'file', FOLDER: 'folder', ORIGINAL: 'lock' } as const;
+const icons = { DOCUMENT: 'file', FOLDER: 'folder' } as const;
 const SKELETON_ROWS = [58, 44, 66];
 const NOTICE_MS = 7_000;
 
@@ -70,7 +70,7 @@ export function TrashPage({ user }: { user: User }) {
     } catch (failure) {
       if (!(failure instanceof ApiError && failure.status === 404)) throw failure;
     }
-    setNotice(`Đã xóa vĩnh viễn ${entry.kind === 'ORIGINAL' ? 'bản gốc của ' : ''}“${entry.name}”.`);
+    setNotice(`Đã xóa vĩnh viễn “${entry.name}”.`);
     load();
   }
 
@@ -109,7 +109,7 @@ export function TrashPage({ user }: { user: User }) {
       {!loading && !items.length && !error && <div className="documents-empty">
         <span><Icon name="trash" size={26} /></span>
         <strong>Thùng rác trống</strong>
-        <p>Tài liệu, thư mục và bản gốc bạn xóa sẽ nằm ở đây {TRASH_DAYS} ngày.</p>
+        <p>Tài liệu và thư mục bạn xóa sẽ nằm ở đây {TRASH_DAYS} ngày.</p>
         <Link className="button-secondary" to="/">Về thư viện</Link>
       </div>}
       {items.length > 0 && <ul className={`trash-list${loading ? ' is-reloading' : ''}`} aria-busy={loading}>
@@ -137,15 +137,13 @@ export function TrashPage({ user }: { user: User }) {
       {(loading || items.length > 0) && <div className="profile-bottom"><p role="status">{loading ? 'Đang tải thùng rác…' : `${items.length} mục`}</p></div>}
       {confirm?.kind === 'purge' && <ConfirmDialog kicker="XÓA VĨNH VIỄN" title={`Xóa vĩnh viễn ${entryTitle(confirm.entry)}?`} label="Xóa vĩnh viễn"
         onSubmit={() => purge(confirm.entry)} onClose={() => setConfirm(null)}>
-        <p className="dialog-note danger"><strong>Không khôi phục được.</strong> {confirm.entry.kind === 'ORIGINAL'
-          ? 'Tệp gốc và nội dung chữ đầy đủ sẽ mất; tên, thông tin trích xuất và tóm tắt của tài liệu vẫn giữ.'
-          : confirm.entry.kind === 'FOLDER'
-            ? 'Thư mục cùng mọi thư mục con và tài liệu bên trong sẽ bị xóa hẳn: tệp gốc, nội dung, tóm tắt, thông tin, việc cần làm và nhắc hạn.'
-            : 'Tệp gốc, nội dung, tóm tắt, thông tin, việc cần làm và nhắc hạn của tài liệu này sẽ bị xóa hẳn.'}</p>
+        <p className="dialog-note danger"><strong>Không khôi phục được.</strong> {confirm.entry.kind === 'FOLDER'
+          ? 'Thư mục cùng mọi thư mục con và tài liệu bên trong sẽ bị xóa hẳn: tệp gốc, nội dung, tóm tắt, thông tin, việc cần làm và nhắc hạn.'
+          : 'Tệp gốc, nội dung, tóm tắt, thông tin, việc cần làm và nhắc hạn của tài liệu này sẽ bị xóa hẳn.'}</p>
       </ConfirmDialog>}
       {confirm?.kind === 'empty' && <ConfirmDialog kicker="DỌN SẠCH" title={`Xóa vĩnh viễn ${items.length} mục trong thùng rác?`} label="Dọn sạch thùng rác"
         onSubmit={empty} onClose={() => setConfirm(null)}>
-        <p className="dialog-note danger"><strong>Không khôi phục được.</strong> Mọi tài liệu, thư mục và bản gốc trong thùng rác sẽ bị xóa hẳn.</p>
+        <p className="dialog-note danger"><strong>Không khôi phục được.</strong> Mọi tài liệu và thư mục trong thùng rác sẽ bị xóa hẳn.</p>
       </ConfirmDialog>}
     </section>
 

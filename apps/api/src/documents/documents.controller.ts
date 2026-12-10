@@ -35,7 +35,7 @@ const summarySchema = {
     file: { type: 'object', properties: { name: { type: 'string' }, mimeType: { type: 'string' }, byteSize: { type: 'integer' } } },
     originalAvailable: { type: 'boolean' }, originalDeleting: { type: 'boolean' },
     updatedAt: { type: 'string', format: 'date-time' }, pageCount: { type: 'integer', nullable: true },
-    summaryStatus: { type: 'string', enum: ['PENDING', 'READY', 'FAILED'], nullable: true }, originalInTrash: { type: 'boolean' },
+    summaryStatus: { type: 'string', enum: ['PENDING', 'READY', 'FAILED'], nullable: true },
     extractionStatus: { type: 'string', enum: ['PENDING', 'CONFIRMED'], nullable: true, description: 'Thông tin trích xuất đang chờ duyệt hay đã xác nhận.' },
     extractedHeadline: { type: 'string', nullable: true, description: 'Tóm lược ngắn, ví dụ "523.000 ₫ · Hạn 15/11/2026".' },
   },
@@ -68,16 +68,16 @@ const matchSchema = {
   type: 'object',
   properties: {
     documentId: { type: 'string', format: 'uuid' }, title: { type: 'string' }, folderId: { type: 'string', format: 'uuid', nullable: true },
-    location: { type: 'string', nullable: true }, state: { type: 'string', enum: ['full', 'no-original', 'original-trashed', 'trashed'] },
+    location: { type: 'string', nullable: true }, state: { type: 'string', enum: ['full', 'trashed'] },
     sameFolder: { type: 'boolean' }, trashId: { type: 'string', format: 'uuid', nullable: true },
   },
 };
 const duplicateSchema = {
   type: 'object',
   properties: {
-    situation: { type: 'string', enum: ['new', 'auto-supplement', 'ask'], description: 'new: chưa có; auto-supplement: sẽ tự bổ sung bản gốc; ask: cần người dùng chọn.' },
+    situation: { type: 'string', enum: ['new', 'ask'], description: 'new: chưa có; ask: cần người dùng chọn.' },
     primary: { ...matchSchema, nullable: true }, matches: { type: 'array', items: matchSchema },
-    options: { type: 'array', items: { type: 'string', enum: ['new', 'skip', 'supplement', 'restore'] } },
+    options: { type: 'array', items: { type: 'string', enum: ['new', 'skip', 'restore'] } },
   },
 };
 
@@ -106,7 +106,7 @@ export class DocumentsController {
   @ApiOperation({ summary: `Tải lên PDF/DOCX/TXT ≤ ${MAX_UPLOAD_MB} MB. Trùng nội dung với tài liệu đã có → 200 và trả tài liệu cũ.` })
   @ApiConsumes('multipart/form-data')
   @ApiBody({ schema: { type: 'object', required: ['file'], properties: { file: { type: 'string', format: 'binary' }, title: { type: 'string', maxLength: 255 }, folderId: { type: 'string', format: 'uuid' } } } })
-  @ApiCreatedResponse({ schema: { type: 'object', properties: { document: summarySchema, duplicate: { type: 'boolean' }, renamed: { type: 'boolean' }, supplemented: { type: 'boolean' }, conflict: duplicateSchema } } })
+  @ApiCreatedResponse({ schema: { type: 'object', properties: { document: summarySchema, duplicate: { type: 'boolean' }, renamed: { type: 'boolean' }, conflict: duplicateSchema } } })
   @ApiPayloadTooLargeResponse({ description: `Tệp quá ${MAX_UPLOAD_MB} MB hoặc vượt hạn mức bản gốc mức 3.` })
   @ApiUnsupportedMediaTypeResponse({ description: 'Không phải PDF, DOCX hoặc TXT UTF-8 (kiểm bằng nội dung tệp).' })
   @ApiTooManyRequestsResponse()
@@ -117,7 +117,7 @@ export class DocumentsController {
     @Res({ passthrough: true }) response: Response,
   ): Promise<UploadResult> {
     const result = await this.documents.upload(request.auth!.user.id, file, body.title, body.folderId ?? null,
-      body.onDuplicate ? { mode: body.onDuplicate, targetId: body.targetId } : undefined, body.autoOrganize === 'true');
+      body.onDuplicate ? { mode: body.onDuplicate } : undefined, body.autoOrganize === 'true');
     response.status(result.duplicate ? 200 : 201);
     return result;
   }
@@ -209,18 +209,6 @@ export class DocumentsController {
       'Content-Security-Policy': "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox",
       'X-Content-Type-Options': 'nosniff',
     }).send(html);
-  }
-
-  @Delete(':id/original')
-  @HttpCode(202)
-  @ApiOperation({ summary: 'Đưa bản gốc vào thùng rác: không xem/tải được nữa, giữ tên, thông tin trích xuất và tóm tắt. Chỉ khi tài liệu đã đọc xong.' })
-  @ApiAcceptedResponse({ schema: summarySchema })
-  @ApiNotFoundResponse({ description: 'Không phải tài liệu của bạn hoặc không có bản gốc.' })
-  @ApiConflictResponse({ description: 'Tài liệu đang được đọc nội dung.' })
-  async deleteOriginal(@Param('id', new ParseUUIDPipe()) id: string, @Req() request: AuthRequest): Promise<DocumentSummary> {
-    const userId = request.auth!.user.id;
-    await this.trash.trashOriginal(userId, id);
-    return this.documents.get(userId, id);
   }
 
   @Get(':id/original')

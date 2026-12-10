@@ -1,6 +1,6 @@
-export type MatchState = 'full' | 'no-original' | 'original-trashed' | 'trashed';
-export type DuplicateOption = 'new' | 'skip' | 'supplement' | 'restore';
-export type DuplicateSituation = 'new' | 'auto-supplement' | 'ask';
+export type MatchState = 'full' | 'trashed';
+export type DuplicateOption = 'new' | 'skip' | 'restore';
+export type DuplicateSituation = 'new' | 'ask';
 
 export interface DuplicateMatch {
   documentId: string;
@@ -31,11 +31,9 @@ export interface Candidate {
   createdAt: Date;
 }
 
-const STATE_ORDER: readonly MatchState[] = ['no-original', 'original-trashed', 'full', 'trashed'];
+const STATE_ORDER: readonly MatchState[] = ['full', 'trashed'];
 const OPTIONS: Record<MatchState, DuplicateOption[]> = {
   full: ['new', 'skip'],
-  'no-original': ['supplement', 'new', 'skip'],
-  'original-trashed': ['restore', 'new', 'skip'],
   trashed: ['restore', 'new', 'skip'],
 };
 
@@ -54,6 +52,5 @@ export function classifyDuplicates(candidates: readonly Candidate[], folderId: s
   }));
   const primary = matches[0] ?? null;
   if (!primary) return { situation: 'new', primary: null, matches: [], options: [] };
-  if (primary.state === 'no-original' && primary.sameFolder) return { situation: 'auto-supplement', primary, matches, options: [] };
   return { situation: 'ask', primary, matches, options: OPTIONS[primary.state] };
 }

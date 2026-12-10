@@ -54,11 +54,11 @@ export class EmbedService {
     const model = this.ai.embedModel;
     if (!model) return;
     const document = await this.prisma.document.findFirst({
-      where: { id: target.documentId, userId: target.userId, deletedAt: null }, select: { title: true, organizeRequestedAt: true, originalTrashedAt: true },
+      where: { id: target.documentId, userId: target.userId, deletedAt: null }, select: { title: true, organizeRequestedAt: true },
     });
     if (!document) return;
     if (!isChunkOnly(job.payload)) await this.embedDocument(job, target, model, document);
-    if (!document.originalTrashedAt) await this.embedChunks(job, target, model, document.title);
+    await this.embedChunks(job, target, model, document.title);
   }
 
   private async embedDocument(job: ClaimedJob, target: Target, model: string, document: { title: string; organizeRequestedAt: Date | null }): Promise<void> {
@@ -125,8 +125,6 @@ export class EmbedService {
         throw error;
       }
       if (!await this.jobs.holds(transaction, job)) throw new Error('LEASE_LOST');
-      const live = await transaction.document.count({ where: { id: target.documentId, userId: target.userId, originalTrashedAt: null } });
-      if (!live) return false;
       const rows = batch.map((item, index) => Prisma.sql`(
         ${target.userId}::uuid, ${target.documentId}::uuid, ${target.versionId}::uuid, ${item.chunkId}::uuid, ${model}, ${item.hash},
         ${vectorLiteral(vectors[index])}::vector, now())`);

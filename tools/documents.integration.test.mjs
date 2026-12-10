@@ -603,7 +603,7 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
     assert.equal(await db.aIJob.count({ where: { versionId: version.id, kind: 'PARSE' } }), 2, 'a current result is not read again');
   });
 
-  test('B4: documents uploaded before parsing existed are picked up; a lost source fails, and uploading the file again revives it', async (t) => {
+  test('B4: documents uploaded before parsing existed are picked up; a lost source fails, and the same file can then be uploaded as a new document', async (t) => {
     const user = await createUser('parse-backfill');
     await stopWorker();
     t.after(() => { if (!worker || worker.exitCode !== null) startWorker(); });
@@ -620,14 +620,16 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
     assert.equal(failed.status, 'FAILED');
     assert.equal(failed.problem, 'SOURCE_UNAVAILABLE');
     const again = await upload(user, { name: 'mat.txt', data: lostContent });
-    assert.equal(again.status, 201);
-    assert.equal(again.body.duplicate, false);
-    assert.equal(again.body.document.id, lost.id, 'the same document gets its file back');
-    assert.equal((await parsed(user, lost.id)).status, 'SUCCEEDED');
+    assert.deepEqual([again.status, again.body.duplicate, again.body.document.id, again.body.conflict.options], [200, true, lost.id, ['new', 'skip']],
+      'there is no "supplement the original" any more: the user is asked');
+    const form = new FormData();
+    form.append('file', new Blob([lostContent], { type: 'text/plain' }), 'mat.txt');
+    form.append('onDuplicate', 'new');
+    const fresh = await request('/api/documents', { method: 'POST', token: user.token, form });
+    assert.deepEqual([fresh.status, fresh.body.duplicate], [201, false]);
+    assert.notEqual(fresh.body.document.id, lost.id);
+    assert.equal((await parsed(user, fresh.body.document.id)).status, 'SUCCEEDED');
     assert.equal(await db.documentVersion.count({ where: { documentId: lost.id } }), 1);
-    const duplicate = await upload(user, { name: 'mat.txt', data: lostContent });
-    assert.equal(duplicate.status, 200);
-    assert.equal(duplicate.body.duplicate, true);
   });
 
   test('OCR outage: a file that failed only because the OCR server was down is read again by itself later; other failures and recent ones are not', async () => {
@@ -930,7 +932,7 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
     assert.equal((await request(`/api/documents/${doc.id}`, { method: 'DELETE', token: users.a.token })).status, 404, 'other users cannot delete it');
     assert.equal((await request(`/api/documents/${doc.id}`, { method: 'DELETE', token: users.c.token, requestOrigin: 'https://evil.example' })).status, 403);
     assert.equal((await request(`/api/documents/${doc.id}`, { method: 'DELETE', token: users.c.token })).status, 204);
-    for (const [path, method, payload] of [['', 'GET'], ['/original', 'GET'], ['/preview', 'GET'], ['', 'DELETE'], ['/original', 'DELETE'], ['', 'PATCH', { title: 'Sống lại' }]]) {
+    for (const [path, method, payload] of [['', 'GET'], ['/original', 'GET'], ['/preview', 'GET'], ['', 'DELETE'], ['', 'PATCH', { title: 'Sống lại' }]]) {
       assert.equal((await request(`/api/documents/${doc.id}${path}`, { method, token: users.c.token, body: payload })).status, 404, `${method} ${path || '/'} is locked`);
     }
     assert.equal((await request('/api/documents?limit=50', { token: users.c.token })).body.items.some((item) => item.id === doc.id), false);
@@ -969,58 +971,15 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
     assert.equal((await db.obligation.findUniqueOrThrow({ where: { id: obligation.id } })).status, 'ACTIVE');
   });
 
-  test('trash: a deleted original cannot be opened but restores at once; purging it keeps the document without file or text', async () => {
+  test('trash: there is no separate "delete the original"; a document keeps its file until the whole document is deleted', async () => {
     const body = text();
     const doc = (await upload(users.c, { name: 'ban-goc.txt', data: body })).body.document;
-    const remove = (token = users.c.token) => request(`/api/documents/${doc.id}/original`, { method: 'DELETE', token });
-    await db.documentVersion.updateMany({ where: { documentId: doc.id, parseState: { in: ['PENDING', 'PROCESSING'] } }, data: { parseState: 'PROCESSING' } });
-    const early = await remove();
-    if ((await db.documentVersion.findFirstOrThrow({ where: { documentId: doc.id } })).parseState === 'PROCESSING') {
-      assert.equal(early.status, 409, 'the original stays until the document is processed');
-      await db.documentVersion.updateMany({ where: { documentId: doc.id, parseState: 'PROCESSING' }, data: { parseState: 'PENDING' } });
-    }
     assert.equal((await parsed(users.c, doc.id, 30_000)).status, 'SUCCEEDED');
-    if (early.status === 202) await request(`/api/trash/${(await trashItem(users.c, 'ORIGINAL', 'ban-goc')).id}/restore`, { method: 'POST', token: users.c.token });
-    const version = await db.documentVersion.findFirstOrThrow({ where: { documentId: doc.id } });
-    await db.extractedMetadata.create({ data: {
-      userId: users.c.id, documentId: doc.id, versionId: version.id, modelId: 'test', promptVersion: 'p1', schemaVersion: 1,
-      fields: { rent: '8000000' },
-    } });
-    await eventually(async () => (await request(`/api/documents/${doc.id}/summary`, { token: users.c.token })).body.status === 'READY', 'the worker should summarise it');
-    const [copy] = await copiesOf(doc.id);
-    const chunks = await db.documentChunk.count({ where: { documentId: doc.id } });
-    const usage = (await request('/api/documents/usage', { token: users.c.token })).body.encryptedBytes;
-
-    assert.equal((await remove(users.a.token)).status, 404, 'other users cannot delete it');
-    const removed = await remove();
-    assert.equal(removed.status, 202);
-    assert.deepEqual([removed.body.originalAvailable, removed.body.originalInTrash, removed.body.summaryStatus], [false, true, 'READY']);
-    assert.ok(new Date(removed.body.updatedAt) > new Date(doc.updatedAt));
-    assert.equal((await request(`/api/documents/${doc.id}/original`, { token: users.c.token })).status, 404);
-    assert.equal((await remove()).status, 404, 'it is already in the trash');
-    assert.equal((await request('/api/documents/usage', { token: users.c.token })).body.encryptedBytes, usage, 'still counted until purged');
-    assert.equal((await request(`/api/documents/${doc.id}`, { token: users.c.token })).status, 200, 'the document itself stays');
-
-    const item = await trashItem(users.c, 'ORIGINAL', 'ban-goc');
-    const restored = await request(`/api/trash/${item.id}/restore`, { method: 'POST', token: users.c.token });
-    assert.deepEqual([restored.status, restored.body.kind, restored.body.name], [200, 'ORIGINAL', 'ban-goc']);
-    assert.equal(sha256((await request(`/api/documents/${doc.id}/original`, { token: users.c.token })).raw), sha256(body), 'the file is back without re-uploading');
-    assert.equal(await db.documentChunk.count({ where: { documentId: doc.id } }), chunks, 'and so is the text, without re-reading');
-
-    assert.equal((await remove()).status, 202);
-    const second = await trashItem(users.c, 'ORIGINAL', 'ban-goc');
-    assert.equal((await request(`/api/trash/${second.id}`, { method: 'DELETE', token: users.c.token })).status, 204);
-    assert.equal((await request(`/api/trash/${second.id}/restore`, { method: 'POST', token: users.c.token })).status, 404, 'a purged original cannot come back');
-    assert.equal((await request('/api/documents/usage', { token: users.c.token })).body.encryptedBytes, usage - Number(copy.byteSize), 'quota is freed at once');
-    assert.equal(await db.documentChunk.count({ where: { documentId: doc.id } }), 0, 'the full text goes with the original');
-    await eventually(copyDeleted(copy.id), 'the worker should delete the blob');
-    assert.equal(await objectExists(copy.storageKey), false);
+    assert.equal((await request(`/api/documents/${doc.id}/original`, { method: 'DELETE', token: users.c.token })).status, 404, 'the endpoint is gone');
     const after = (await request(`/api/documents/${doc.id}`, { token: users.c.token })).body;
-    assert.deepEqual([after.originalAvailable, after.originalInTrash, after.summaryStatus, after.title], [false, false, 'READY', 'ban-goc']);
-    const kept = (await request(`/api/documents/${doc.id}/summary`, { token: users.c.token })).body;
-    assert.deepEqual([kept.status, kept.text, kept.canRequest], ['READY', 'Tóm tắt giả của tài liệu.', false], 'the summary stays without the original');
-    assert.deepEqual((await db.extractedMetadata.findFirstOrThrow({ where: { documentId: doc.id } })).fields, { rent: '8000000' }, 'extracted info stays');
-    assert.equal((await remove()).status, 404);
+    assert.deepEqual([after.originalAvailable, 'originalInTrash' in after], [true, false]);
+    assert.equal(sha256((await request(`/api/documents/${doc.id}/original`, { token: users.c.token })).raw), sha256(body));
+    assert.equal((await trashOf(users.c)).some((entry) => entry.documentId === doc.id), false);
   });
 
   test('C7 edits: an edit made while the AI job is still waiting cancels the job, and the edit is what stays', async (t) => {
@@ -1095,11 +1054,6 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
     assert.deepEqual([editedPhoto.status, editedPhoto.body.details.place, editedPhoto.body.details.tags], [200, 'công viên', ['dạo chơi']]);
     const brokenPhoto = await request(`/api/documents/${image.id}/summary`, { method: 'PUT', token: owner.token, body: { text: 'x', details: { ...photoTemplate, weather: 'mưa phùn' }, expectedUpdatedAt: editedPhoto.body.updatedAt } });
     assert.deepEqual([brokenPhoto.status, Boolean(brokenPhoto.body.fieldErrors?.details)], [400, true]);
-    assert.equal((await request(`/api/documents/${image.id}/original`, { method: 'DELETE', token: owner.token })).status, 202);
-    const kept = (await request(`/api/documents/${image.id}/summary`, { token: owner.token })).body;
-    assert.deepEqual([kept.status, kept.canRequest, kept.text], ['READY', false, 'Ảnh tôi tự mô tả.'], 'the description stays when the original goes to the trash');
-    await db.$executeRaw`UPDATE "Summary" SET "status" = 'FAILED', "text" = NULL, "details" = NULL, "modelId" = NULL, "promptVersion" = NULL, "editedAt" = NULL, "errorCode" = 'AI_UNAVAILABLE' WHERE "documentId" = ${image.id}::uuid`;
-    assert.equal((await request(`/api/documents/${image.id}/summary`, { method: 'POST', token: owner.token })).status, 409, 'no original, nothing to describe');
 
     const current = (await request(`/api/documents/${doc.id}/summary`, { token: owner.token })).body;
     const put = (body, token = owner.token, requestOrigin) => request(`/api/documents/${doc.id}/summary`, { method: 'PUT', token, body, requestOrigin });
@@ -1389,7 +1343,6 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
     for (const id of Object.values(docs)) await parsed(user, id, 30_000);
 
     assert.equal((await request(`/api/documents/${docs.junk}`, { method: 'DELETE', token: user.token })).status, 204);
-    assert.equal((await request(`/api/documents/${docs.power}/original`, { method: 'DELETE', token: user.token })).status, 202);
     assert.deepEqual((await request(`/api/folders/${old}`, { method: 'DELETE', token: user.token })).body, { documentCount: 0, folderCount: 0 });
     assert.equal((await trashItem(user, 'DOCUMENT', 'Nháp')).location, 'Nhà › Hóa đơn');
 
@@ -1430,15 +1383,12 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
     assert.equal(byId[old], undefined, 'a subfolder deleted before the folder stays in the trash');
     assert.deepEqual([byId[home].documentCount, byId[bills].documentCount, byId[y2026].documentCount, byId[twin].documentCount], [1, 1, 1, 0]);
     const power = (await request(`/api/documents/${docs.power}`, { token: user.token })).body;
-    assert.deepEqual([power.folderId, power.originalAvailable, power.originalInTrash], [bills, false, true], 'an original deleted before stays in the trash');
-    assert.deepEqual((await trashOf(user)).map((entry) => `${entry.kind}:${entry.name}`).sort(), ['FOLDER:Cũ', 'ORIGINAL:Điện'], 'each earlier delete keeps its own trash item');
+    assert.deepEqual([power.folderId, power.originalAvailable], [bills, true]);
+    assert.deepEqual((await trashOf(user)).map((entry) => `${entry.kind}:${entry.name}`), ['FOLDER:Cũ'], 'an earlier delete keeps its own trash item');
     assert.equal((await request(`/api/documents/${docs.water}/original`, { token: user.token })).status, 200);
 
     const subfolder = await request(`/api/trash/${(await trashItem(user, 'FOLDER', 'Cũ')).id}/restore`, { method: 'POST', token: user.token });
     assert.deepEqual([subfolder.status, subfolder.body.moved, subfolder.body.folderId, subfolder.body.location], [200, false, old, 'Nhà (2)'], 'restored on its own, it goes back into its folder');
-    const original = await request(`/api/trash/${(await trashItem(user, 'ORIGINAL', 'Điện')).id}/restore`, { method: 'POST', token: user.token });
-    assert.equal(original.status, 200);
-    assert.equal((await request(`/api/documents/${docs.power}`, { token: user.token })).body.originalAvailable, true);
     assert.deepEqual(await trashOf(user), []);
 
     const box = await folder('Tạm');
@@ -1512,8 +1462,7 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
     assert.equal((await request(`/api/documents/${inside}`, { method: 'DELETE', token: user.token })).status, 204);
     assert.equal((await request(`/api/folders/${box}`, { method: 'DELETE', token: user.token })).status, 200);
     assert.equal((await request(`/api/documents/${outside}`, { method: 'DELETE', token: user.token })).status, 204);
-    assert.equal((await request(`/api/documents/${kept}/original`, { method: 'DELETE', token: user.token })).status, 202);
-    assert.equal((await trashOf(user)).length, 4);
+    assert.equal((await trashOf(user)).length, 3);
     assert.equal((await request('/api/trash', { method: 'DELETE', token: users.a.token })).body.purged, 0, 'emptying is per user');
     const emptied = await request('/api/trash', { method: 'DELETE', token: user.token });
     assert.equal(emptied.status, 200);
@@ -1522,9 +1471,10 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
     await eventually(async () => (await db.folder.count({ where: { userId: user.id } })) === 0 && (await db.document.count({ where: { userId: user.id } })) === 1,
       'folders, the documents inside and the deleted document should all be removed');
     const survivor = (await request(`/api/documents/${kept}`, { token: user.token })).body;
-    assert.deepEqual([survivor.originalAvailable, survivor.originalInTrash], [false, false]);
-    assert.equal(await db.fileCopy.count({ where: { userId: user.id, state: { not: 'DELETED' } } }), 0);
-    assert.equal((await request('/api/documents/usage', { token: user.token })).body.encryptedBytes, 0);
+    assert.equal(survivor.originalAvailable, true, 'a document outside the trash keeps its file');
+    await eventually(async () => (await db.fileCopy.count({ where: { userId: user.id, state: { not: 'DELETED' } } })) === 1, 'only the kept file should remain');
+    const keptCopy = await db.fileCopy.findFirstOrThrow({ where: { userId: user.id, documentId: kept, state: 'AVAILABLE' } });
+    assert.equal((await request('/api/documents/usage', { token: user.token })).body.encryptedBytes, Number(keptCopy.byteSize));
   });
 
   test('trash: a job cancelled just after the worker checked its lease never leaves the document "being read"', async () => {
@@ -1572,7 +1522,7 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
     assert.ok(await db.documentChunk.count({ where: { documentId: id } }) > 0);
   });
 
-  test('duplicates: the server is asked first by hash, and an upload carries the choice: new, supplement the original, or nothing', async () => {
+  test('duplicates: the server is asked first by hash, and an upload carries the choice: new or nothing', async () => {
     const user = await createUser('duplicates');
     users.dup = user;
     const folder = async (name) => (await request('/api/folders', { method: 'POST', token: user.token, body: { name } })).body.folder.id;
@@ -1589,13 +1539,6 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
       return request('/api/documents', { method: 'POST', token: user.token, form });
     };
     const count = () => db.document.count({ where: { userId: user.id } });
-    const dropOriginal = async (documentId, purge) => {
-      assert.equal((await request(`/api/documents/${documentId}/original`, { method: 'DELETE', token: user.token })).status, 202);
-      const item = (await trashOf(user)).find((entry) => entry.kind === 'ORIGINAL' && entry.documentId === documentId);
-      if (purge) assert.equal((await request(`/api/trash/${item.id}`, { method: 'DELETE', token: user.token })).status, 204);
-      return item;
-    };
-
     assert.equal((await request('/api/documents/check', { method: 'POST', body: { sha256: hash, size: 1 } })).status, 401);
     for (const [bad, field] of [[{ sha256: 'xyz' }, 'sha256'], [{ sha256: hash.toUpperCase() }, 'sha256'], [{ size: 0 }, 'size'], [{ size: 51 * MiB }, 'size'], [{ folderId: 'root' }, 'folderId']]) {
       const response = await check(null, user.token, bad);
@@ -1605,7 +1548,7 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
     assert.deepEqual((await check(here)).body, { situation: 'new', primary: null, matches: [], options: [] });
 
     const first = await put(here);
-    assert.deepEqual([first.status, first.body.duplicate, first.body.supplemented, first.body.document.title], [201, false, false, 'thue-nha']);
+    assert.deepEqual([first.status, first.body.duplicate, 'supplemented' in first.body, first.body.document.title], [201, false, false, 'thue-nha']);
     const doc = first.body.document.id;
     assert.equal((await parsed(user, doc)).status, 'SUCCEEDED');
     const version = await db.documentVersion.findFirstOrThrow({ where: { documentId: doc } });
@@ -1630,54 +1573,16 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
     assert.equal(await count(), before);
 
     const copy = await put(here, { onDuplicate: 'new' });
-    assert.deepEqual([copy.status, copy.body.duplicate, copy.body.supplemented, copy.body.document.title, copy.body.renamed], [201, false, false, 'thue-nha (2)', true], '"upload as new" saves a second document with a suffix');
+    assert.deepEqual([copy.status, copy.body.duplicate, copy.body.document.title, copy.body.renamed], [201, false, 'thue-nha (2)', true], '"upload as new" saves a second document with a suffix');
     const twin = copy.body.document.id;
     assert.notEqual(twin, doc);
     assert.equal((await check(here)).body.matches.length, 2, 'every place that has the file is listed');
-    for (const fields of [{ onDuplicate: 'replace' }, { onDuplicate: 'supplement' }, { onDuplicate: 'supplement', targetId: 'abc' }, { targetId: 'abc' }]) {
+    for (const fields of [{ onDuplicate: 'replace' }, { onDuplicate: 'supplement' }]) {
       const response = await put(here, fields);
       assert.equal(response.status, 400, JSON.stringify(fields));
-      assert.ok(response.body.fieldErrors?.onDuplicate || response.body.fieldErrors?.targetId, JSON.stringify(fields));
+      assert.ok(response.body.fieldErrors?.onDuplicate, JSON.stringify(fields));
     }
-    const wrongTarget = await put(here, { onDuplicate: 'supplement', targetId: twin });
-    assert.deepEqual([wrongTarget.status, wrongTarget.body.duplicate, wrongTarget.body.conflict.situation], [200, true, 'ask'], 'a document that still has its original cannot be supplemented');
-    assert.equal((await put(here, { onDuplicate: 'supplement', targetId: randomUUID() })).body.duplicate, true);
-
-    const kept = await dropOriginal(doc, false);
-    const waiting = (await check(here)).body;
-    assert.deepEqual([waiting.primary.documentId, waiting.primary.state, waiting.primary.trashId, waiting.options], [doc, 'original-trashed', kept.id, ['restore', 'new', 'skip']],
-      'an original in the trash suggests restoring it');
-    assert.equal((await put(here)).body.duplicate, true, 'and is not replaced silently');
-    assert.equal((await request(`/api/trash/${kept.id}`, { method: 'DELETE', token: user.token })).status, 204);
-    const usage = async () => (await request('/api/documents/usage', { token: user.token })).body.encryptedBytes;
-    const usedBefore = await usage();
-
-    const lost = (await check(here)).body;
-    assert.deepEqual([lost.situation, lost.primary.documentId, lost.primary.state, lost.options], ['auto-supplement', doc, 'no-original', []], 'in the same folder a missing original needs no question');
-    const far = (await check(there)).body;
-    assert.deepEqual([far.situation, far.primary.documentId, far.options], ['ask', doc, ['supplement', 'new', 'skip']], 'from another folder the user chooses');
-    const asked = await put(there);
-    assert.deepEqual([asked.status, asked.body.duplicate, asked.body.conflict.options], [200, true, ['supplement', 'new', 'skip']]);
-    assert.equal(await usage(), usedBefore);
-
-    const supplemented = await put(there, { onDuplicate: 'supplement', targetId: doc }, 'ten-khac.txt');
-    assert.deepEqual([supplemented.status, supplemented.body.duplicate, supplemented.body.supplemented, supplemented.body.document.id, supplemented.body.document.folderId, supplemented.body.document.title],
-      [201, false, true, doc, here, 'thue-nha'], 'the original goes to the existing document, which stays where it is');
-    assert.equal(supplemented.body.document.originalAvailable, true);
-    assert.ok(await usage() > usedBefore, 'the new original counts against the quota');
-    assert.equal(await count(), before + 1, 'no document is created');
-    const reread = await parsed(user, doc, 30_000);
-    assert.deepEqual([reread.status, reread.summaryStatus], ['SUCCEEDED', 'READY'], 'the text is read again and the summary is kept');
-    assert.equal(await db.aIJob.count({ where: { documentId: doc, kind: 'SUMMARIZE' } }), 1, 'a ready summary is not made again');
-    assert.ok(await db.documentChunk.count({ where: { documentId: doc } }) > 0);
-    assert.deepEqual((await db.extractedMetadata.findFirstOrThrow({ where: { documentId: doc } })).fields, { rent: '8000000' });
-    assert.equal(sha256((await request(`/api/documents/${doc}/original`, { token: user.token })).raw), hash);
-    assert.equal((await put(there, { onDuplicate: 'supplement', targetId: doc })).body.duplicate, true, 'once it has an original it cannot be supplemented again');
-
-    await dropOriginal(doc, true);
-    const auto = await put(here);
-    assert.deepEqual([auto.status, auto.body.duplicate, auto.body.supplemented, auto.body.document.id], [201, false, true, doc], 'same folder: supplemented without a question');
-    assert.equal((await parsed(user, doc, 30_000)).status, 'SUCCEEDED');
+    assert.equal(await count(), before + 1, 'a rejected choice stores nothing');
 
     assert.equal((await request(`/api/documents/${twin}`, { method: 'DELETE', token: user.token })).status, 204);
     assert.equal((await request(`/api/documents/${doc}`, { method: 'DELETE', token: user.token })).status, 204);
@@ -1687,29 +1592,6 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
     const fresh = await put(here);
     assert.deepEqual([fresh.status, fresh.body.duplicate, fresh.body.document.title], [201, false, 'thue-nha'], 'the trash never blocks an upload; restoring is only offered before sending');
     assert.equal((await request(`/api/trash/${binned.primary.trashId}/restore`, { method: 'POST', token: user.token })).status, 200);
-  });
-
-  test('review: restoring an original whose document is itself in the trash says so, and the document comes back whole afterwards', async () => {
-    const user = users.c;
-    const doc = (await upload(user, { name: 'goc-truoc-tai-lieu-sau.txt', data: text() })).body.document;
-    await parsed(user, doc.id, 30_000);
-    assert.equal((await request(`/api/documents/${doc.id}/original`, { method: 'DELETE', token: user.token })).status, 202);
-    assert.equal((await request(`/api/documents/${doc.id}`, { method: 'DELETE', token: user.token })).status, 204);
-    const original = await request(`/api/trash/${(await trashItem(user, 'ORIGINAL', 'goc-truoc-tai-lieu-sau')).id}/restore`, { method: 'POST', token: user.token });
-    assert.deepEqual([original.status, original.body.kind, original.body.inTrash], [200, 'ORIGINAL', true]);
-    assert.equal((await request(`/api/documents/${doc.id}`, { token: user.token })).status, 404, 'the document itself is still in the trash');
-    assert.equal((await request(`/api/documents/${doc.id}/original`, { token: user.token })).status, 404);
-    const whole = await request(`/api/trash/${(await trashItem(user, 'DOCUMENT', 'goc-truoc-tai-lieu-sau')).id}/restore`, { method: 'POST', token: user.token });
-    assert.deepEqual([whole.status, whole.body.kind, whole.body.inTrash], [200, 'DOCUMENT', undefined]);
-    const back = (await request(`/api/documents/${doc.id}`, { token: user.token })).body;
-    assert.deepEqual([back.originalAvailable, back.originalInTrash], [true, false]);
-    assert.equal((await request(`/api/documents/${doc.id}/original`, { token: user.token })).status, 200);
-
-    const other = (await upload(user, { name: 'goc-binh-thuong.txt', data: text() })).body.document;
-    await parsed(user, other.id, 30_000);
-    assert.equal((await request(`/api/documents/${other.id}/original`, { method: 'DELETE', token: user.token })).status, 202);
-    const plain = await request(`/api/trash/${(await trashItem(user, 'ORIGINAL', 'goc-binh-thuong')).id}/restore`, { method: 'POST', token: user.token });
-    assert.deepEqual([plain.status, plain.body.inTrash], [200, false]);
   });
 
   test('review: a file that went into the trash with its folder is still recognised, and the offer is to restore that folder', async () => {
@@ -1790,24 +1672,6 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
     await eventually(async () => (await db.folder.count({ where: { id: a } })) === 0, 'the purged subfolders are removed');
     const moved = await move();
     assert.deepEqual([moved.status, moved.body.folder.parentId], [200, deep]);
-  });
-
-  test('duplicates: a failed supplement leaves the document as it was', async () => {
-    const user = users.dup;
-    const body = Buffer.concat([text(), randomBytes(400 * 1024).map((byte) => 97 + (byte % 26))]);
-    const doc = (await upload(user, { name: 'lon.txt', data: body })).body.document.id;
-    assert.equal((await parsed(user, doc, 30_000)).status, 'SUCCEEDED');
-    assert.equal((await request(`/api/documents/${doc}/original`, { method: 'DELETE', token: user.token })).status, 202);
-    const item = (await trashOf(user)).find((entry) => entry.kind === 'ORIGINAL');
-    assert.equal((await request(`/api/trash/${item.id}`, { method: 'DELETE', token: user.token })).status, 204);
-    const used = (await request('/api/documents/usage', { token: user.token })).body;
-    const release = await ballast(user, used.quotaBytes - used.encryptedBytes - 100 * 1024);
-    const full = await upload(user, { name: 'lon.txt', data: body });
-    await release();
-    assert.equal(full.status, 413, 'supplementing an original needs room in the quota');
-    const after = (await request(`/api/documents/${doc}`, { token: user.token })).body;
-    assert.deepEqual([after.status, after.originalAvailable, after.problem], ['SUCCEEDED', false, null], 'the document is not turned into a failed one');
-    assert.equal(await db.fileCopy.count({ where: { documentId: doc, state: { in: ['UPLOADING', 'AVAILABLE'] } } }), 0);
   });
 
   test('DOCX preview: owners get escaped HTML under a sandbox policy; other files and users get 404', async () => {
@@ -2342,16 +2206,11 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
     assert.equal(ids(newest)[0], note.id);
     assert.ok(ids(await search({ limit: '1', cursor: newest.body.nextCursor })).includes(bill.id));
 
-    assert.equal((await request(`/api/documents/${note.id}/original`, { method: 'DELETE', token: owner.token })).status, 202);
-    assert.deepEqual(ids(await search({ q: 'pd0123' })), [], 'text of an original in the trash is not searched');
-    assert.deepEqual(ids(await search({ q: 'ghi chu' })), [note.id], 'the document itself is still found by name');
-    const original = (await request('/api/trash', { token: owner.token })).body.items.find((entry) => entry.kind === 'ORIGINAL' && entry.documentId === note.id);
-    assert.equal((await request(`/api/trash/${original.id}/restore`, { method: 'POST', token: owner.token })).status, 200);
     assert.deepEqual(ids(await search({ q: 'pd0123' })), [note.id]);
 
     assert.equal((await request(`/api/documents/${bill.id}`, { method: 'DELETE', token: owner.token })).status, 204);
     assert.deepEqual(ids(await search({ q: 'hoan kiem' })), [], 'documents in the trash are not searched');
-    const binned = (await request('/api/trash', { token: owner.token })).body.items.find((entry) => entry.documentId === bill.id && entry.kind !== 'ORIGINAL');
+    const binned = (await request('/api/trash', { token: owner.token })).body.items.find((entry) => entry.documentId === bill.id);
     assert.equal((await request(`/api/trash/${binned.id}/restore`, { method: 'POST', token: owner.token })).status, 200);
     assert.deepEqual(ids(await search({ q: 'hoan kiem' })), [bill.id]);
 
@@ -2397,18 +2256,12 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
     const paged = await search({ q: 'ký quỹ', limit: '1' });
     if (paged.body.nextCursor) assert.equal((await search({ q: 'ký quỹ', limit: '1', cursor: paged.body.nextCursor, mode: 'keyword' })).status, 400);
 
-    assert.equal((await request(`/api/documents/${deposit.id}/original`, { method: 'DELETE', token: owner.token })).status, 202);
-    const trashed = await search({ q: 'bảo chứng' });
-    assert.ok(!trashed.body.items.some((item) => item.match?.source === 'chunk'), 'chunks of an original in the trash are not used');
-    const original = (await request('/api/trash', { token: owner.token })).body.items.find((entry) => entry.kind === 'ORIGINAL' && entry.documentId === deposit.id);
-    assert.equal((await request(`/api/trash/${original.id}/restore`, { method: 'POST', token: owner.token })).status, 200);
-
     await db.$executeRaw`DELETE FROM "ChunkEmbedding" WHERE "documentId" = ${deposit.id}::uuid`;
     await eventually(async () => (await vectors(deposit.id)).length > 0, 'maintenance embeds the missing chunks again', 30_000);
     assert.deepEqual(ids(await search({ q: 'bảo chứng' })), [deposit.id]);
 
     assert.equal((await request(`/api/documents/${deposit.id}`, { method: 'DELETE', token: owner.token })).status, 204);
-    const binned = (await request('/api/trash', { token: owner.token })).body.items.find((entry) => entry.documentId === deposit.id && entry.kind !== 'ORIGINAL');
+    const binned = (await request('/api/trash', { token: owner.token })).body.items.find((entry) => entry.documentId === deposit.id);
     assert.equal((await request(`/api/trash/${binned.id}`, { method: 'DELETE', token: owner.token })).status, 204);
     assert.equal((await vectors(deposit.id)).length, 0, 'deleting for good removes the chunk vectors');
   });
@@ -2497,7 +2350,7 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
     assert.equal((await answered(owner, afterTrash.body.turn)).status, 'NOT_FOUND', 'a document in the trash is never used');
     assert.equal((await request(`/api/conversations/${conversationId}`, { token: owner.token })).status, 200, 'history stays while the document can still be restored');
 
-    const binned = (await request('/api/trash', { token: owner.token })).body.items.find((entry) => entry.documentId === deposit.id && entry.kind !== 'ORIGINAL');
+    const binned = (await request('/api/trash', { token: owner.token })).body.items.find((entry) => entry.documentId === deposit.id);
     assert.equal((await request(`/api/trash/${binned.id}`, { method: 'DELETE', token: owner.token })).status, 204);
     assert.equal((await request(`/api/conversations/${conversationId}`, { token: owner.token })).status, 404, 'a conversation whose answers cited the purged document is gone');
     assert.equal((await request(`/api/conversations/${scoped.body.conversation.id}`, { token: owner.token })).status, 404);

@@ -179,7 +179,7 @@ export class SearchService {
 
   private base(filters: Prisma.Sql[]): Prisma.Sql {
     return Prisma.sql`
-      SELECT d."id", d."createdAt", d."originalTrashedAt", v."id" AS "versionId",
+      SELECT d."id", d."createdAt", v."id" AS "versionId",
         coalesce(ds."foldedTitle", docflow_fold(d."title")) AS "foldedTitle", coalesce(ds."foldedMeta", '') AS "foldedMeta",
         ds."foldedCounterparty", ds."searchVector"
       FROM "Document" d
@@ -220,7 +220,7 @@ export class SearchService {
         SELECT DISTINCT ON (c."documentId") c."documentId", c."id" AS "chunkId", ts_rank_cd(c."searchVector", q.tsq, 32) AS "rank"
         FROM b JOIN "DocumentChunk" c ON c."versionId" = b."versionId" AND c."documentId" = b."id" AND c."userId" = ${userId}::uuid
         CROSS JOIN q
-        WHERE b."originalTrashedAt" IS NULL AND q.tsq IS NOT NULL AND c."searchVector" @@ q.tsq
+        WHERE q.tsq IS NOT NULL AND c."searchVector" @@ q.tsq
         ORDER BY c."documentId", "rank" DESC, c."ordinal"
       ),
       scored AS (
@@ -339,7 +339,6 @@ export class SearchService {
         FROM b JOIN "ChunkEmbedding" e ON e."documentId" = b."id" AND e."versionId" = b."versionId"
         CROSS JOIN q
         WHERE e."userId" = ${userId}::uuid AND e."model" = ${model} AND vector_dims(e."embedding") = ${vector.length}
-          AND b."originalTrashedAt" IS NULL
         ORDER BY e."documentId", e."embedding" <=> q.v
       ),
       de AS (

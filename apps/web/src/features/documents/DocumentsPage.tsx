@@ -312,13 +312,9 @@ export function DocumentsPage({ user }: { user: User }) {
 
   function settle(key: string, result: UploadResult) {
     if (matchesFilters(result.document, currentFilters.current)) {
-      setDocuments((previous) => result.supplemented && previous.some((known) => known.id === result.document.id)
-        ? previous.map((known) => known.id === result.document.id ? result.document : known)
-        : [result.document, ...previous.filter((known) => known.id !== result.document.id)]);
+      setDocuments((previous) => [result.document, ...previous.filter((known) => known.id !== result.document.id)]);
     }
-    update(key, result.supplemented
-      ? { state: 'supplemented', target: result.document.title, progress: undefined }
-      : { state: 'done', savedAs: result.renamed ? result.document.title : undefined, progress: undefined });
+    update(key, { state: 'done', savedAs: result.renamed ? result.document.title : undefined, progress: undefined });
     refreshTree();
     if (result.document.originalAvailable) refreshUsage();
   }
@@ -326,7 +322,7 @@ export function DocumentsPage({ user }: { user: User }) {
   function fail(key: string, failure: unknown) {
     if (failure instanceof StaleSessionError) return update(key, { state: 'error', progress: undefined, message: 'Phiên đã thay đổi; tệp này không được tải lên.' });
     const fields = failure instanceof ApiError ? failure.fieldErrors : {};
-    update(key, { state: 'error', progress: undefined, message: failure instanceof ApiError ? (fields.file || fields.folderId || fields.targetId || fields.autoOrganize || failure.message) : 'Chưa thể tải lên. Vui lòng thử lại.' });
+    update(key, { state: 'error', progress: undefined, message: failure instanceof ApiError ? (fields.file || fields.folderId || fields.autoOrganize || failure.message) : 'Chưa thể tải lên. Vui lòng thử lại.' });
     if (fields.folderId) refreshTree();
   }
 
@@ -381,7 +377,6 @@ export function DocumentsPage({ user }: { user: User }) {
       const choice = choices[question.key] ?? 'skip';
       const primary = question.check.primary;
       if (choice === 'new') { update(question.key, { state: 'waiting' }); send(question, { mode: 'new' }); continue; }
-      if (choice === 'supplement' && primary) { update(question.key, { state: 'waiting' }); send(question, { mode: 'supplement', targetId: primary.documentId }); continue; }
       if (choice === 'restore' && primary?.trashId) {
         const trashId = primary.trashId;
         update(question.key, { state: 'uploading' });
@@ -389,7 +384,7 @@ export function DocumentsPage({ user }: { user: User }) {
           try {
             const restored = await trashApi.restore(trashId, owner);
             if (currentUser.current !== owner) return;
-            update(question.key, { state: 'restored', target: primary.state === 'original-trashed' ? `bản gốc của ${primary.title}` : primary.trashFolder ? `thư mục ${restored.name}` : restored.name });
+            update(question.key, { state: 'restored', target: primary.trashFolder ? `thư mục ${restored.name}` : restored.name });
             setReload((value) => value + 1);
             refreshTree();
             refreshUsage();
@@ -444,7 +439,7 @@ export function DocumentsPage({ user }: { user: User }) {
       id: target.id, title: target.title, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
       typeCode: null, folderId: null, status: 'SUCCEEDED', problem: null,
       file: { name: target.title, mimeType: 'application/pdf', byteSize: 0 },
-      originalAvailable: false, originalDeleting: false, pageCount: null, summaryStatus: null, originalInTrash: false, organizing: false,
+      originalAvailable: false, originalDeleting: false, pageCount: null, summaryStatus: null, organizing: false,
     };
     setSummaryOf(placeholder);
     documentsApi.get(target.id).then((fresh) => {
@@ -933,10 +928,6 @@ export function DocumentsPage({ user }: { user: User }) {
                   <DocumentOptions document={item}
                     onRename={() => setDialog({ kind: 'rename', document: item })}
                     onMove={() => setDialog({ kind: 'move-document', document: item })}
-                    onChange={(next) => {
-                      place(next); refreshUsage();
-                      if (next.originalInTrash) { setNotice(`Đã chuyển bản gốc của ${quoted(next.title)} vào thùng rác.`); setUndo({ kind: 'ORIGINAL', ids: [next.id] }); }
-                    }}
                     onRemove={() => {
                       setDocuments((previous) => previous.filter((known) => known.id !== item.id));
                       refreshUsage(); refreshTree();

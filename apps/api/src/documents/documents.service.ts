@@ -2,7 +2,7 @@ import {
   ConflictException, HttpException, HttpStatus, Inject, Injectable, Logger, NotFoundException,
   ServiceUnavailableException, UnprocessableEntityException, UnsupportedMediaTypeException,
 } from '@nestjs/common';
-import { ParseState, Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import { createHash, randomUUID } from 'node:crypto';
 import { Readable, Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -43,17 +43,15 @@ const UPLOAD_IN_PROGRESS ='Một bản giống hệt tệp này đang được t
 
 interface Found extends Candidate {
   versionId: string; inFlight: boolean; retryable: boolean;
-  previous: { parseState: ParseState; parseErrorCode: string | null };
 }
 interface Reserved {
-  key: string; documentId: string; versionId: string; revived: boolean; renamed: boolean;
-  previous: Found['previous'] | null;
+  key: string; documentId: string; versionId: string; renamed: boolean;
 }
 interface Blocked { conflict: DuplicateCheck; documentId: string; retryVersionId: string | null }
 type Plan = Blocked | Reserved;
-export interface UploadDecision { mode: 'new' | 'supplement'; targetId?: string }
+export interface UploadDecision { mode: 'new' }
 export const SUMMARY_SELECT = {
-  id: true, title: true, createdAt: true, updatedAt: true, typeCode: true, folderId: true, originalTrashedAt: true, organizeRequestedAt: true,
+  id: true, title: true, createdAt: true, updatedAt: true, typeCode: true, folderId: true, organizeRequestedAt: true,
   versions: {
     orderBy: { number: 'desc' }, take: 1,
     select: { id: true, originalFilename: true, mimeType: true, byteSize: true, parseState: true, parseErrorCode: true, pageCount: true, updatedAt: true },
@@ -69,19 +67,17 @@ type SummaryRow = Prisma.DocumentGetPayload<{ select: typeof SUMMARY_SELECT }>;
 
 export function toSummary(row: SummaryRow): DocumentSummary {
   const version = row.versions[0];
-  const originalInTrash = row.originalTrashedAt !== null;
   return {
     id: row.id, title: row.title, createdAt: row.createdAt, typeCode: row.typeCode, folderId: row.folderId,
     status: version.parseState,
     problem: version.parseState === 'FAILED' || version.parseState === 'UNSUPPORTED' ? version.parseErrorCode : null,
     file: { name: version.originalFilename, mimeType: version.mimeType, byteSize: Number(version.byteSize) },
-    originalAvailable: !originalInTrash && row.fileCopies.some((copy) => copy.versionId === version.id && copy.state === 'AVAILABLE'),
+    originalAvailable: row.fileCopies.some((copy) => copy.versionId === version.id && copy.state === 'AVAILABLE'),
     originalDeleting: row.fileCopies.some((copy) => copy.versionId === version.id && copy.state === 'DELETE_PENDING'),
     updatedAt: row.updatedAt > version.updatedAt ? row.updatedAt : version.updatedAt,
     pageCount: version.pageCount,
     summaryStatus: row.summaries.find((summary) => summary.versionId === version.id)?.status ?? null,
     organizing: row.organizeRequestedAt !== null,
-    originalInTrash,
     ...extraction(row),
   };
 }
@@ -198,7 +194,7 @@ export class DocumentsService {
       select: {
         id: true, documentId: true, parseState: true, parseErrorCode: true, createdAt: true,
         document: { select: {
-          title: true, folderId: true, deletedAt: true, originalTrashedAt: true, trashedById: true,
+          title: true, folderId: true, deletedAt: true, trashedById: true,
           trashItems: { select: { id: true, kind: true } },
         } },
         fileCopies: { where: { state: { in: [...LIVE] } }, select: { state: true, kind: true } },
@@ -221,30 +217,25 @@ export class DocumentsService {
     const found: Found[] = [];
     for (const version of versions) {
       const { document, fileCopies } = version;
-      const item = (kind: 'DOCUMENT' | 'ORIGINAL') => document.trashItems.find((entry) => entry.kind === kind)?.id ?? null;
       let state: Found['state'];
       let trashId: string | null = null;
       let trashFolder: string | null = null;
       if (document.deletedAt) {
-        trashId = item('DOCUMENT');
+        trashId = document.trashItems.find((entry) => entry.kind === 'DOCUMENT')?.id ?? null;
         if (!trashId && document.trashedById && batches.has(document.trashedById)) {
           trashId = document.trashedById;
           trashFolder = batches.get(document.trashedById) ?? null;
         }
         if (!trashId) continue;
         state = 'trashed';
-      } else if (document.originalTrashedAt) {
-        state = 'original-trashed';
-        trashId = item('ORIGINAL');
       } else {
-        state = fileCopies.some((copy) => copy.kind === 'ENCRYPTED_COPY') ? 'full' : 'no-original';
+        state = 'full';
       }
       found.push({
         documentId: version.documentId, versionId: version.id, title: document.title, folderId: document.folderId, location: label(document.folderId),
         state, trashId, trashFolder, createdAt: version.createdAt,
         inFlight: !document.deletedAt && fileCopies.some((copy) => copy.state === 'UPLOADING'),
         retryable: !document.deletedAt && version.parseState === 'FAILED' && fileCopies.some((copy) => copy.state === 'AVAILABLE'),
-        previous: { parseState: version.parseState, parseErrorCode: version.parseErrorCode },
       });
     }
     return found;
@@ -313,7 +304,7 @@ export class DocumentsService {
     if ('conflict' in plan) {
       dek!.fill(0);
       if (plan.retryVersionId) await this.retryParse(userId, plan.retryVersionId);
-      return { document: await this.summary(userId, plan.documentId), duplicate: true, renamed: false, supplemented: false, conflict: plan.conflict };
+      return { document: await this.summary(userId, plan.documentId), duplicate: true, renamed: false, conflict: plan.conflict };
     }
 
     try {
@@ -339,7 +330,7 @@ export class DocumentsService {
       if (error instanceof HttpException) throw error;
       throw new ServiceUnavailableException('Chưa thể lưu tệp lúc này. Vui lòng thử lại sau.');
     }
-    return { document: await this.summary(userId, plan.documentId), duplicate: false, renamed: plan.renamed, supplemented: plan.revived };
+    return { document: await this.summary(userId, plan.documentId), duplicate: false, renamed: plan.renamed };
   }
 
   private async retryParse(userId: string, versionId: string): Promise<void> {
@@ -372,48 +363,28 @@ export class DocumentsService {
     const conflict = classifyDuplicates(live, folderId);
     const first = rankCandidates(live, folderId)[0];
     const blocked = (): Plan => ({ conflict, documentId: first.documentId, retryVersionId: first.retryable ? first.versionId : null });
-    let duplicate: Found | null = null;
-    if (input.decision?.mode === 'supplement') {
-      duplicate = live.find((candidate) => candidate.documentId === input.decision!.targetId && candidate.state === 'no-original') ?? null;
-      if (!duplicate) {
-        if (!first) throw fieldError('targetId', 'Tài liệu cần bổ sung bản gốc không còn phù hợp. Hãy tải lại tệp để chọn lại.', HttpStatus.CONFLICT);
-        return blocked();
-      }
-    } else if (input.decision?.mode !== 'new' && first) {
-      if (conflict.situation !== 'auto-supplement') return blocked();
-      duplicate = first;
-    }
+    if (input.decision?.mode !== 'new' && first) return blocked();
     await this.checkQuota(transaction, userId, storedBytes);
     const key = storageKey('encrypted', userId, copyId);
-    const target = duplicate
-      ? { documentId: duplicate.documentId, versionId: duplicate.versionId }
-      : { documentId, versionId };
-    let renamed = false;
-    if (duplicate) {
-      await transaction.documentVersion.update({ where: { id: duplicate.versionId }, data: { parseState: 'PENDING', parseErrorCode: null } });
-      await transaction.document.update({ where: { id: duplicate.documentId }, data: { revision: { increment: 1 } } });
-    } else {
-      await this.assertFolder(transaction, userId, folderId);
-      const free = await freeDocumentTitle(transaction, userId, folderId, title);
-      renamed = free.renamed;
-      await transaction.document.create({
-        data: { id: documentId, userId, title: free.name, folderId, source: 'WEB_UPLOAD', organizeRequestedAt: input.autoOrganize ? new Date() : null },
-      });
-      await refreshSearch(transaction, userId, [documentId]);
-      await transaction.documentVersion.create({
-        data: {
-          id: versionId, userId, documentId, number: 1, sha256, byteSize: BigInt(file.size),
-          mimeType: type.mimeType, originalFilename: fileName, source: 'WEB_UPLOAD',
-        },
-      });
-    }
+    await this.assertFolder(transaction, userId, folderId);
+    const free = await freeDocumentTitle(transaction, userId, folderId, title);
+    await transaction.document.create({
+      data: { id: documentId, userId, title: free.name, folderId, source: 'WEB_UPLOAD', organizeRequestedAt: input.autoOrganize ? new Date() : null },
+    });
+    await refreshSearch(transaction, userId, [documentId]);
+    await transaction.documentVersion.create({
+      data: {
+        id: versionId, userId, documentId, number: 1, sha256, byteSize: BigInt(file.size),
+        mimeType: type.mimeType, originalFilename: fileName, source: 'WEB_UPLOAD',
+      },
+    });
     await transaction.fileCopy.create({
       data: {
-        id: copyId, userId, documentId: target.documentId, versionId: target.versionId, kind: 'ENCRYPTED_COPY', state: 'UPLOADING', storageKey: key,
+        id: copyId, userId, documentId, versionId, kind: 'ENCRYPTED_COPY', state: 'UPLOADING', storageKey: key,
         contentType: 'application/octet-stream', byteSize: BigInt(storedBytes), encryptionKeyRef: keyRef,
       },
     });
-    return { key, ...target, revived: Boolean(duplicate), renamed, previous: duplicate?.previous ?? null };
+    return { key, documentId, versionId, renamed: free.renamed };
   }
 
   private async assertFolder(transaction: Prisma.TransactionClient, userId: string, folderId: string | null): Promise<void> {
@@ -462,7 +433,7 @@ export class DocumentsService {
     const quota = this.config.files.encryptedQuotaBytes;
     if (used + incoming > quota) {
       throw fieldError('file',
-        `Vượt hạn mức lưu bản gốc: đã dùng ${formatBytes(used)} / ${formatBytes(quota)}. Tệp trong thùng rác vẫn tính vào hạn mức: hãy dọn thùng rác hoặc xóa vĩnh viễn bản gốc không cần nữa.`,
+        `Vượt hạn mức lưu bản gốc: đã dùng ${formatBytes(used)} / ${formatBytes(quota)}. Tệp trong thùng rác vẫn tính vào hạn mức: hãy dọn thùng rác hoặc xóa tài liệu không cần nữa.`,
         HttpStatus.PAYLOAD_TOO_LARGE);
     }
   }
@@ -477,22 +448,12 @@ export class DocumentsService {
   private async discard(plan: Reserved, copyId: string): Promise<void> {
     await this.storage.delete(plan.key).catch(() => undefined);
     try {
-      if (plan.revived) {
-        await this.prisma.$transaction([
-          this.prisma.fileCopy.deleteMany({ where: { id: copyId, state: 'UPLOADING' } }),
-          this.prisma.documentVersion.updateMany({
-            where: { id: plan.versionId, parseState: 'PENDING' },
-            data: { parseState: plan.previous?.parseState ?? 'FAILED', parseErrorCode: plan.previous ? plan.previous.parseErrorCode : 'SOURCE_UNAVAILABLE' },
-          }),
-        ]);
-      } else {
-        await this.prisma.$transaction([
-          this.prisma.fileCopy.deleteMany({ where: { id: copyId, state: 'UPLOADING' } }),
-          this.prisma.aIJob.deleteMany({ where: { versionId: plan.versionId } }),
-          this.prisma.documentVersion.deleteMany({ where: { id: plan.versionId } }),
-          this.prisma.document.deleteMany({ where: { id: plan.documentId } }),
-        ]);
-      }
+      await this.prisma.$transaction([
+        this.prisma.fileCopy.deleteMany({ where: { id: copyId, state: 'UPLOADING' } }),
+        this.prisma.aIJob.deleteMany({ where: { versionId: plan.versionId } }),
+        this.prisma.documentVersion.deleteMany({ where: { id: plan.versionId } }),
+        this.prisma.document.deleteMany({ where: { id: plan.documentId } }),
+      ]);
     } catch {
       this.logger.warn(`Không thể dọn bản ghi upload lỗi (copy ${copyId}); sẽ được dọn sau.`);
     }
@@ -558,12 +519,12 @@ export class DocumentsService {
     const row = await this.prisma.document.findFirst({
       where: { id: documentId, userId, deletedAt: null },
       select: {
-        title: true, originalTrashedAt: true,
+        title: true,
         versions: { orderBy: { number: 'desc' }, take: 1, select: { id: true, originalFilename: true, mimeType: true, byteSize: true } },
       },
     });
     const version = row?.versions[0];
-    const copy = version && !row?.originalTrashedAt
+    const copy = version
       ? await this.prisma.fileCopy.findFirst({
         where: { userId, documentId, versionId: version.id, kind: 'ENCRYPTED_COPY', state: 'AVAILABLE' },
         select: { id: true, storageKey: true, encryptionKeyRef: true },
