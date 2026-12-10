@@ -54,10 +54,15 @@ const OUTER_STYLE = `
   iframe { flex: 1; min-height: 0; border: 0; width: 100%; background: #fff; }
 `;
 
+export function previewDocument(html: string): string {
+  const viewport = '<meta name="viewport" content="width=device-width, initial-scale=1">';
+  return `<!doctype html><html lang="vi"><head><meta charset="utf-8">${viewport}<meta http-equiv="Content-Security-Policy" content="${INNER_POLICY}"><style>${INNER_STYLE}</style></head><body>${html}</body></html>`;
+}
+
 export function previewPage(title: string, html: string): string {
   const label = escapeHtml(title);
   const viewport = '<meta name="viewport" content="width=device-width, initial-scale=1">';
-  const inner = `<!doctype html><html lang="vi"><head><meta charset="utf-8">${viewport}<meta http-equiv="Content-Security-Policy" content="${INNER_POLICY}"><style>${INNER_STYLE}</style></head><body>${html}</body></html>`;
+  const inner = previewDocument(html);
   return `<!doctype html><html lang="vi"><head><meta charset="utf-8">${viewport}<title>${label}</title><style>${OUTER_STYLE}</style></head>`
     + `<body><header><strong>${label}</strong><span>Cuộn ngang trong bảng rộng. Tải bản gốc để xem đúng bố cục Word.</span></header>`
     + `<iframe sandbox="" referrerpolicy="no-referrer" title="${label}" srcdoc="${escapeHtml(inner)}"></iframe></body></html>`;
@@ -110,17 +115,22 @@ export function layoutPolicy(nonce: string): string {
   return `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; img-src data:; font-src data:`;
 }
 
-export function layoutPage(title: string, docxBase64: string, scripts: DocxScripts, nonce: string): string {
+export function layoutDocument(docxBase64: string, scripts: DocxScripts, nonce: string): string {
   if (!/^[A-Za-z0-9+/]*={0,2}$/.test(docxBase64)) throw new Error('INVALID_BASE64');
   if (!/^[A-Za-z0-9_-]{16,}$/.test(nonce)) throw new Error('INVALID_NONCE');
-  const label = escapeHtml(title);
   const viewport = '<meta name="viewport" content="width=device-width, initial-scale=1">';
   const script = (source: string) => `<script nonce="${nonce}">${inlineScript(source)}</script>`;
-  const inner = `<!doctype html><html lang="vi"><head><meta charset="utf-8">${viewport}`
+  return `<!doctype html><html lang="vi"><head><meta charset="utf-8">${viewport}`
     + `<meta http-equiv="Content-Security-Policy" content="${layoutPolicy(nonce)}"><style>${LAYOUT_STYLE}</style></head>`
     + `<body><p id="status">Đang dựng bố cục…</p><div id="pages"></div>`
     + `<script type="application/x-docflow-docx" id="source">${docxBase64}</script>`
     + script(scripts.jszip) + script(scripts.docxPreview) + script(LAYOUT_SCRIPT) + '</body></html>';
+}
+
+export function layoutPage(title: string, docxBase64: string, scripts: DocxScripts, nonce: string): string {
+  const label = escapeHtml(title);
+  const viewport = '<meta name="viewport" content="width=device-width, initial-scale=1">';
+  const inner = layoutDocument(docxBase64, scripts, nonce);
   return `<!doctype html><html lang="vi"><head><meta charset="utf-8">${viewport}<title>${label}</title><style>${OUTER_STYLE}</style></head>`
     + `<body><header><strong>${label}</strong><span>Bố cục được dựng lại trên trình duyệt, có thể lệch nhẹ so với Word. Tải bản gốc nếu cần bản chính xác.</span></header>`
     + `<iframe sandbox="allow-scripts" referrerpolicy="no-referrer" title="${label}" srcdoc="${escapeHtml(inner)}"></iframe></body></html>`;

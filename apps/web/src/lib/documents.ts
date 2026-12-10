@@ -363,11 +363,11 @@ export const documentsApi = {
   usage() {
     return authClient.request<StorageUsage>('/documents/usage');
   },
-  original(id: string) {
-    return authClient.download(`/documents/${encodeURIComponent(id)}/original`);
+  original(id: string, userId?: string) {
+    return authClient.download(`/documents/${encodeURIComponent(id)}/original`, userId ? { asUser: userId } : {});
   },
-  preview(id: string) {
-    return authClient.download(`/documents/${encodeURIComponent(id)}/preview`);
+  preview(id: string, userId?: string) {
+    return authClient.download(`/documents/${encodeURIComponent(id)}/preview`, userId ? { asUser: userId } : {});
   },
   remove(id: string) {
     return authClient.request<void>(`/documents/${encodeURIComponent(id)}`, { method: 'DELETE' });
