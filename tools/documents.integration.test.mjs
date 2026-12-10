@@ -2220,6 +2220,76 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
     await eventually(async () => (await db.$queryRaw`SELECT 1 FROM "DocumentSearch" WHERE "documentId" = ${note.id}::uuid`).length === 1, 'maintenance rebuilds a missing index row');
   });
 
+  test('search improvements: typo tolerance from the user own words, sort with paging, folder path in the index', async () => {
+    const owner = await createUser('search-plus');
+    const stranger = await createUser('search-plus-other');
+    const marker = `zp${randomUUID().slice(0, 8)}`;
+    const search = (params, user = owner) => request(`/api/search?${new URLSearchParams({ mode: 'keyword', ...params })}`, { token: user.token });
+    const ids = (response) => response.body.items.map((item) => item.document.id);
+    const contract = (await upload(owner, { name: 'hop-dong-thue-nha.txt', data: text(`Hợp đồng thuê nhà ${marker}. Bên A cho thuê căn hộ tầng 3.\n`) })).body.document;
+    const warranty = (await upload(owner, { name: 'phieu-bao-hanh.txt', data: text(`Phiếu bảo hành laptop Dell ${marker}, 24 tháng.\n`) })).body.document;
+    const chapter = (await upload(owner, { name: 'chapter1.txt', data: text(`Gradient descent and loss functions ${marker}.\n`) })).body.document;
+    const foreign = (await upload(stranger, { name: 'rieng.txt', data: text(`Ghi chép riêng về máy ảnh ${randomUUID()}.\n`) })).body.document;
+    const mine = [contract, warranty, chapter];
+    for (const [user, doc] of [...mine.map((doc) => [owner, doc]), [stranger, foreign]]) assert.equal((await parsed(user, doc.id, 30_000)).status, 'SUCCEEDED');
+    await eventually(async () => (await db.aIJob.count({ where: { documentId: { in: mine.map((doc) => doc.id) }, status: { in: ['QUEUED', 'RUNNING'] } } })) === 0,
+      'background jobs settle', 40_000);
+
+    const typo = await search({ q: 'hop dogn thue' });
+    assert.equal(typo.status, 200);
+    assert.deepEqual(ids(typo), [contract.id], 'a swapped letter still finds the contract');
+    assert.deepEqual(typo.body.corrections, [{ from: 'dogn', to: 'dong' }]);
+    assert.deepEqual(ids(await search({ q: 'bao hanh laptpo' })), [warranty.id]);
+    assert.deepEqual(ids(await search({ q: 'laptpo' })), [warranty.id], 'the last word is fixed too when no word starts with it');
+    const exact = await search({ q: 'hop dong thue' });
+    assert.deepEqual(exact.body.corrections, [], 'words that exist are never corrected');
+    assert.ok(exact.body.items[0].score > typo.body.items[0].score, 'an exact match scores above a corrected one');
+    const theirs = await search({ q: 'laptpo' }, stranger);
+    assert.deepEqual(ids(theirs), [], 'another user never gets corrections from my words');
+    assert.deepEqual(theirs.body.corrections, []);
+
+    await db.$executeRaw`UPDATE "DocumentSearch" SET "minAmount" = 5000000, "maxAmount" = 5000000, "currency" = 'VND', "updatedAt" = now() + interval '1 hour' WHERE "documentId" = ${contract.id}::uuid`;
+    await db.$executeRaw`UPDATE "DocumentSearch" SET "minAmount" = 300000, "maxAmount" = 300000, "currency" = 'VND', "updatedAt" = now() + interval '1 hour' WHERE "documentId" = ${warranty.id}::uuid`;
+    const walk = async (params) => {
+      const seen = [];
+      let cursor;
+      for (let page = 0; page < 5; page++) {
+        const response = await search({ ...params, limit: '1', ...(cursor ? { cursor } : {}) });
+        assert.equal(response.status, 200, JSON.stringify(params));
+        seen.push(...ids(response));
+        cursor = response.body.nextCursor;
+        if (!cursor) break;
+      }
+      return seen;
+    };
+    const [c, w, h] = [contract.id, warranty.id, chapter.id];
+    assert.deepEqual(await walk({ q: marker, sort: 'oldest' }), [c, w, h]);
+    assert.deepEqual(await walk({ q: marker, sort: 'newest' }), [h, w, c]);
+    assert.deepEqual(await walk({ q: marker, sort: 'amountDesc' }), [c, w, h], 'documents without an amount come last');
+    assert.deepEqual(await walk({ q: marker, sort: 'amountAsc' }), [w, c, h]);
+    assert.deepEqual(await walk({ sort: 'oldest' }), [c, w, h], 'sorting works without a keyword');
+    assert.deepEqual(await walk({ sort: 'amountDesc' }), [c, w, h]);
+    assert.deepEqual(await walk({ q: marker, sort: 'amountDesc', mode: 'hybrid' }), [c, w, h], 'hybrid results are sorted too');
+    const sorted = await search({ q: marker, sort: 'oldest', limit: '1' });
+    assert.equal((await search({ q: marker, sort: 'newest', limit: '1', cursor: sorted.body.nextCursor })).status, 400, 'a cursor belongs to its sort');
+    assert.equal((await search({ sort: 'price' })).body.fieldErrors?.sort !== undefined, true);
+
+    const folder = async (name, parentId = null) => (await request('/api/folders', { method: 'POST', token: owner.token, body: { name, parentId } })).body.folder.id;
+    const study = await folder(`Học tập ${marker}`);
+    const ml = await folder('Học sâu', study);
+    assert.deepEqual(ids(await search({ q: 'hoc sau' })), []);
+    assert.equal((await request(`/api/documents/${chapter.id}`, { method: 'PATCH', token: owner.token, body: { folderId: ml } })).status, 200);
+    assert.deepEqual(ids(await search({ q: 'hoc sau' })), [h], 'moving a document indexes its folder path');
+    assert.deepEqual(ids(await search({ q: `hoc tap ${marker}` })), [h], 'parent folder names count too');
+    assert.equal((await request(`/api/folders/${ml}`, { method: 'PATCH', token: owner.token, body: { name: 'Thị giác máy tính' } })).status, 200);
+    assert.deepEqual(ids(await search({ q: 'thi giac may tinh' })), [h], 'renaming a folder reindexes its documents');
+    assert.deepEqual(ids(await search({ q: 'hoc sau' })), [], 'the old folder name is gone');
+    const archive = await folder('Lưu trữ cũ');
+    assert.equal((await request(`/api/folders/${study}`, { method: 'PATCH', token: owner.token, body: { parentId: archive } })).status, 200);
+    assert.deepEqual(ids(await search({ q: 'luu tru cu' })), [h], 'moving a parent folder reindexes documents in its subfolders');
+    assert.deepEqual(ids(await search({ q: 'luu tru cu' }, stranger)), []);
+  });
+
   test('F3 hybrid search: chunk vectors find a reworded query, per user, trash-aware, rebuilt by maintenance', async () => {
     const owner = await createUser('hybrid-owner');
     const stranger = await createUser('hybrid-other');

@@ -412,7 +412,7 @@ export class DocumentsService {
           where: { id: current.id },
           data: { title: free.name, folderId, revision: { increment: 1 }, ...(folderId !== current.folderId ? { organizeRequestedAt: null } : {}) },
         });
-        if (free.name !== current.title) await refreshSearch(transaction, userId, [current.id]);
+        await refreshSearch(transaction, userId, [current.id]);
         if (folderId !== current.folderId) {
           await transaction.folderSuggestion.updateMany({
             where: { userId, documentId: current.id, status: 'PENDING' }, data: { status: 'STALE', decidedAt: new Date() },

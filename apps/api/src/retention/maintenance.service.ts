@@ -6,11 +6,12 @@ import { CLASSIFY_PROMPT_VERSION } from '../extraction/classify-text';
 import { EXTRACT_ATTEMPTS, EXTRACT_PRIORITY } from '../extraction/extract.service';
 import { EXTRACT_PROMPT_VERSION } from '../extraction/extract-text';
 import { OTHER_TYPE } from '../document-types/document-types';
+import { lockUserFiles } from '../database/locks';
 import { PrismaService } from '../database/prisma.service';
 import { EMBED_ATTEMPTS, EMBED_PRIORITY, ORGANIZE_ATTEMPTS, ORGANIZE_PRIORITY } from '../organize/embed.service';
 import { parserVersion } from '../parsing/text';
 import { ObjectStorage } from '../storage/object-storage';
-import { refreshStaleSearch } from '../search/search-index';
+import { refreshSearch, staleSearchDocuments } from '../search/search-index';
 import { CHUNK_SCOPE, EMBED_MAX_CHUNKS } from '../search/chunk-embed';
 import { SUMMARY_ATTEMPTS, SUMMARY_PRIORITY } from '../summary/summary.service';
 import { PHOTO_PROMPT_VERSION, SUMMARY_PROMPT_VERSION } from '../summary/summary-text';
@@ -278,8 +279,18 @@ export class MaintenanceService {
       ON CONFLICT ("idempotencyKey") DO NOTHING`;
   }
 
-  resumeSearchIndex(limit = SEARCH_INDEX_BATCH): Promise<number> {
-    return refreshStaleSearch(this.prisma, limit);
+  async resumeSearchIndex(limit = SEARCH_INDEX_BATCH): Promise<number> {
+    const stale = await staleSearchDocuments(this.prisma, limit);
+    const byUser = new Map<string, string[]>();
+    for (const row of stale) byUser.set(row.userId, [...(byUser.get(row.userId) ?? []), row.id]);
+    let refreshed = 0;
+    for (const [userId, ids] of byUser) {
+      refreshed += await this.prisma.$transaction(async (transaction) => {
+        await lockUserFiles(transaction, userId);
+        return refreshSearch(transaction, userId, ids);
+      });
+    }
+    return refreshed;
   }
 
   async rewrapKeys(limit = 200): Promise<number> {

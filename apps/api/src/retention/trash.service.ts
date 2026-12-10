@@ -184,7 +184,7 @@ export class TrashService {
     await transaction.document.update({
       where: { id: document.id }, data: { deletedAt: null, trashedById: null, folderId, title: free.name, revision: { increment: 1 } },
     });
-    if (free.renamed) await refreshSearch(transaction, userId, [document.id]);
+    await refreshSearch(transaction, userId, [document.id]);
     return { kind: 'DOCUMENT', name: free.name, renamed: free.renamed, moved: folderId !== document.folderId, folderId, location: labelOf(nodes, folderId) };
   }
 

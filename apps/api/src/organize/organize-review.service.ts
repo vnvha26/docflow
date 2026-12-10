@@ -1,4 +1,5 @@
 import { ConflictException, HttpStatus, Inject, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { refreshSearch } from '../search/search-index';
 import { Prisma } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { fieldError } from '../common/field-error';
@@ -238,6 +239,7 @@ export class OrganizeReviewService {
     await transaction.document.update({
       where: { id: document.id }, data: { folderId, title: free.name, organizeRequestedAt: null, revision: { increment: 1 } },
     });
+    await refreshSearch(transaction, userId, [document.id]);
   }
 
   private async paths(db: Tx, userId: string): Promise<Map<string, string>> {

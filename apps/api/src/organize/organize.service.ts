@@ -1,4 +1,5 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
+import { refreshSearch } from '../search/search-index';
 import { Prisma } from '@prisma/client';
 import { AiGateway } from '../ai/ai-gateway';
 import { API_CONFIG, OrganizeConfig } from '../config';
@@ -285,6 +286,7 @@ export class OrganizeService {
           await transaction.document.update({
             where: { id: document.id }, data: { folderId: move.folderId, title: free.name, revision: { increment: 1 } },
           });
+          await refreshSearch(transaction, userId, [document.id]);
           counts.auto++;
         } else {
           counts.review++;

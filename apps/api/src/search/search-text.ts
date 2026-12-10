@@ -98,3 +98,69 @@ export function extractSnippet(text: string, terms: readonly string[], size = 24
     .map((range): Range => [range[0] - start + prefix.length, range[1] - start + prefix.length]);
   return { snippet: `${prefix}${clean.slice(start, end)}${suffix}`, highlights };
 }
+
+const MIN_FUZZY = 4;
+const MAX_CORRECTIONS = 3;
+
+export function editDistance(a: string, b: string, max: number): number {
+  if (Math.abs(a.length - b.length) > max) return max + 1;
+  const rows: number[][] = [];
+  for (let i = 0; i <= a.length; i++) rows.push([i]);
+  for (let j = 1; j <= b.length; j++) rows[0][j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    let best = Infinity;
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      let value = Math.min(rows[i - 1][j] + 1, rows[i][j - 1] + 1, rows[i - 1][j - 1] + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) value = Math.min(value, rows[i - 2][j - 2] + 1);
+      rows[i][j] = value;
+      best = Math.min(best, value);
+    }
+    if (best > max) return max + 1;
+  }
+  return rows[a.length][b.length];
+}
+
+export function allowedTypos(term: string): number {
+  if (term.length < MIN_FUZZY || /^\d+$/.test(term)) return 0;
+  return term.length >= 7 ? 2 : 1;
+}
+
+export function needsCorrection(terms: readonly string[]): string[] {
+  return terms.filter((term) => allowedTypos(term) > 0);
+}
+
+export function corrections(terms: readonly string[], vocabulary: ReadonlyMap<string, number>): Map<string, string[]> {
+  const words = [...vocabulary.keys()];
+  const result = new Map<string, string[]>();
+  terms.forEach((term, index) => {
+    const max = allowedTypos(term);
+    if (!max) return;
+    const prefix = index === terms.length - 1;
+    if (vocabulary.has(term) || (prefix && words.some((word) => word.startsWith(term)))) return;
+    const found = words
+      .filter((word) => word !== term && (term.length > MIN_FUZZY || word.length === term.length))
+      .map((word) => ({ word, distance: editDistance(term, word, max) }))
+      .filter((item) => item.distance <= max)
+      .sort((a, b) => a.distance - b.distance || (vocabulary.get(b.word) ?? 0) - (vocabulary.get(a.word) ?? 0) || a.word.localeCompare(b.word))
+      .slice(0, MAX_CORRECTIONS)
+      .map((item) => item.word);
+    if (found.length) result.set(term, found);
+  });
+  return result;
+}
+
+export function fuzzyTsQuery(terms: readonly string[], fixes: ReadonlyMap<string, readonly string[]>): string | null {
+  if (!terms.length || !fixes.size) return null;
+  return terms.map((term, index) => {
+    const tail = index === terms.length - 1 ? ':*' : '';
+    const options = [`${term}${tail}`, ...(fixes.get(term) ?? [])];
+    return options.length > 1 ? `(${options.join(' | ')})` : options[0];
+  }).join(' & ');
+}
+
+export function correctedPhrase(folded: string, fixes: ReadonlyMap<string, readonly string[]>): string | null {
+  if (!fixes.size) return null;
+  const out = folded.replace(/[a-z0-9]+/g, (word) => fixes.get(word)?.[0] ?? word);
+  return out === folded ? null : out;
+}

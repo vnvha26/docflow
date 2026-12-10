@@ -1,6 +1,6 @@
 import { authClient } from './api.ts';
 import type { DocumentSummary, DocumentTypeFilter } from './documents.ts';
-import { TYPE_FILTERS } from './documents.ts';
+import { TYPE_FILTERS, typeFilterLabels } from './documents.ts';
 import { parseMoneyInput } from './review.ts';
 
 export type Range = [number, number];
@@ -9,6 +9,8 @@ export type SearchMode = 'hybrid' | 'keyword';
 export type DateScope = 'business' | 'uploaded';
 export type Currency = 'VND' | 'USD';
 export type DatePreset = 'next30' | 'month' | 'year';
+export type SearchSort = 'relevance' | 'newest' | 'oldest' | 'amountDesc' | 'amountAsc';
+export const SORTS: SearchSort[] = ['relevance', 'newest', 'oldest', 'amountDesc', 'amountAsc'];
 
 export interface SearchMatch {
   source: MatchSource;
@@ -29,6 +31,8 @@ export interface SearchItem {
 
 export interface SearchResult {
   mode: SearchMode;
+  sort?: SearchSort;
+  corrections?: { from: string; to: string }[];
   semanticDegraded: boolean;
   totalHint: number | null;
   items: SearchItem[];
@@ -38,6 +42,7 @@ export interface SearchResult {
 export interface SearchState {
   q: string;
   mode: SearchMode;
+  sort: SearchSort | '';
   docType: string;
   fileType: DocumentTypeFilter | '';
   folderId: string;
@@ -51,7 +56,7 @@ export interface SearchState {
 }
 
 export const EMPTY_SEARCH: SearchState = {
-  q: '', mode: 'hybrid', docType: '', fileType: '', folderId: '', dateFrom: '', dateTo: '', dateScope: 'business',
+  q: '', mode: 'hybrid', sort: '', docType: '', fileType: '', folderId: '', dateFrom: '', dateTo: '', dateScope: 'business',
   amountMin: '', amountMax: '', currency: '', counterparty: '',
 };
 
@@ -72,6 +77,13 @@ function isCalendarDay(value: string): boolean {
 }
 
 export const presetLabels: Record<DatePreset, string> = { next30: '30 ngày tới', month: 'Tháng này', year: 'Năm nay' };
+export const sortLabels: Record<SearchSort, string> = {
+  relevance: 'Liên quan nhất', newest: 'Mới nhất', oldest: 'Cũ nhất', amountDesc: 'Số tiền cao nhất', amountAsc: 'Số tiền thấp nhất',
+};
+
+export const effectiveSort = (state: Pick<SearchState, 'q' | 'sort'>): SearchSort =>
+  state.sort && !(state.sort === 'relevance' && !state.q.trim()) ? state.sort : state.q.trim() ? 'relevance' : 'newest';
+
 export const sourceLabels: Record<MatchSource, string> = { chunk: 'Nội dung', summary: 'Tóm tắt', fields: 'Thông tin đã xác nhận' };
 
 export function stateFromParams(params: URLSearchParams): SearchState {
@@ -81,6 +93,7 @@ export function stateFromParams(params: URLSearchParams): SearchState {
   return {
     q: pick('q').slice(0, MAX_QUERY),
     mode: pick('mode') === 'keyword' ? 'keyword' : 'hybrid',
+    sort: (SORTS as string[]).includes(pick('sort')) ? pick('sort') as SearchSort : '',
     docType: /^[A-Z][A-Z0-9_]{1,63}$/.test(pick('docType')) ? pick('docType') : '',
     fileType: (TYPE_FILTERS as string[]).includes(fileType) ? fileType as DocumentTypeFilter : '',
     folderId: FOLDER_ID.test(pick('folderId')) ? pick('folderId') : '',
@@ -99,6 +112,7 @@ export function paramsFromState(state: SearchState): URLSearchParams {
   const put = (key: string, value: string) => { if (value.trim()) params.set(key, value.trim()); };
   put('q', state.q);
   if (state.mode === 'keyword') params.set('mode', 'keyword');
+  if (state.sort && state.sort !== (state.q.trim() ? 'relevance' : 'newest')) params.set('sort', state.sort);
   put('docType', state.docType);
   put('fileType', state.fileType);
   put('folderId', state.folderId);
@@ -137,7 +151,51 @@ export function advancedCount(state: SearchState): number {
 
 export const hasFilters = (state: SearchState) => advancedCount(state) > 0 || state.docType !== '' || state.folderId !== '';
 
-export const clearFilters = (state: SearchState): SearchState => ({ ...EMPTY_SEARCH, q: state.q, mode: state.mode });
+export const clearFilters = (state: SearchState): SearchState => ({ ...EMPTY_SEARCH, q: state.q, mode: state.mode, sort: state.sort });
+
+export interface FilterChip { key: string; label: string; clear: Partial<SearchState> }
+
+const day = (value: string) => value.split('-').reverse().join('/');
+
+function amountText(value: string): string {
+  const amount = parseMoneyInput(value);
+  return amount === null || Number.isNaN(amount) ? value.trim() : amount.toLocaleString('vi-VN');
+}
+
+export function filterChips(state: SearchState, names: { docType: (code: string) => string; folder: (id: string) => string }, today = localToday()): FilterChip[] {
+  const chips: FilterChip[] = [];
+  if (state.docType) chips.push({ key: 'docType', label: names.docType(state.docType), clear: { docType: '' } });
+  if (state.folderId) chips.push({ key: 'folderId', label: names.folder(state.folderId), clear: { folderId: '' } });
+  if (state.dateFrom || state.dateTo) {
+    const preset = (['next30', 'month', 'year'] as DatePreset[]).find((kind) => {
+      const range = presetRange(kind, today);
+      return range.dateFrom === state.dateFrom && range.dateTo === state.dateTo;
+    });
+    const range = preset ? presetLabels[preset]
+      : state.dateFrom && state.dateTo ? `${day(state.dateFrom)} – ${day(state.dateTo)}`
+        : state.dateFrom ? `Từ ${day(state.dateFrom)}` : `Đến ${day(state.dateTo)}`;
+    chips.push({ key: 'date', label: state.dateScope === 'uploaded' ? `Tải lên: ${range}` : range, clear: { dateFrom: '', dateTo: '', dateScope: 'business' } });
+  }
+  if (state.amountMin.trim() || state.amountMax.trim()) {
+    const unit = state.currency === 'USD' ? ' USD' : state.currency === 'VND' ? ' đ' : '';
+    const label = state.amountMin.trim() && state.amountMax.trim() ? `${amountText(state.amountMin)} – ${amountText(state.amountMax)}${unit}`
+      : state.amountMin.trim() ? `Từ ${amountText(state.amountMin)}${unit}` : `Đến ${amountText(state.amountMax)}${unit}`;
+    chips.push({ key: 'amount', label, clear: { amountMin: '', amountMax: '' } });
+  }
+  if (state.currency) chips.push({ key: 'currency', label: `Tiền tệ: ${state.currency}`, clear: { currency: '' } });
+  if (state.counterparty.trim()) chips.push({ key: 'counterparty', label: `Bên liên quan: ${state.counterparty.trim()}`, clear: { counterparty: '' } });
+  if (state.fileType) chips.push({ key: 'fileType', label: `Định dạng: ${typeFilterLabels[state.fileType]}`, clear: { fileType: '' } });
+  return chips;
+}
+
+export const MAX_HIGHLIGHT = 120;
+
+export function chunkLink(documentId: string, chunkId: string, q: string, corrections: readonly { to: string }[] = []): string {
+  const params = new URLSearchParams({ doc: documentId, chunk: chunkId });
+  const words = [q.trim(), ...corrections.map((fix) => fix.to.trim())].filter(Boolean).join(' ').slice(0, MAX_HIGHLIGHT);
+  if (words) params.set('hl', words);
+  return `/review?${params}`;
+}
 
 const iso = (date: Date) => date.toISOString().slice(0, 10);
 
@@ -194,3 +252,39 @@ export const searchApi = {
     return authClient.request<SearchResult>(`/search?${query}`, {}, { asUser: userId });
   },
 };
+
+const MARKS = /[̀-ͯ]/g;
+const foldText = (value: string) => value.normalize('NFD').toLowerCase().replace(/đ/g, 'd').replace(MARKS, '');
+
+export function keywordRanges(text: string, query: string): Range[] {
+  const terms = [...new Set(foldText(query).split(/[^a-z0-9]+/).filter((term) => term.length >= 2))].slice(0, 12);
+  if (!text || !terms.length) return [];
+  let folded = '';
+  const origin: number[] = [];
+  let index = 0;
+  for (const char of text) {
+    const part = foldText(char);
+    for (let i = 0; i < part.length; i++) origin.push(index);
+    folded += part;
+    index += char.length;
+  }
+  origin.push(index);
+  const word = (char: string | undefined) => !!char && /[a-z0-9]/.test(char);
+  const ranges: Range[] = [];
+  for (const term of terms) {
+    for (let at = folded.indexOf(term); at >= 0; at = folded.indexOf(term, at + 1)) {
+      if (word(folded[at - 1])) continue;
+      let end = at + term.length;
+      while (word(folded[end])) end++;
+      ranges.push([origin[at], origin[end]]);
+    }
+  }
+  ranges.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+  const merged: Range[] = [];
+  for (const range of ranges) {
+    const last = merged[merged.length - 1];
+    if (last && range[0] <= last[1]) last[1] = Math.max(last[1], range[1]);
+    else merged.push([range[0], range[1]]);
+  }
+  return merged;
+}

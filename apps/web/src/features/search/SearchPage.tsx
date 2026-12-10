@@ -10,10 +10,10 @@ import type { DocumentSummary, DocumentTypeFilter } from '../../lib/documents';
 import { flattenTree, foldersApi, pathLabel, UNFILED } from '../../lib/folders';
 import type { Folder } from '../../lib/folders';
 import {
-  MAX_COUNTERPARTY, MAX_QUERY, advancedCount, clearFilters, hasFilters, localToday, pageText, paramsFromState, presetLabels, presetRange,
-  searchApi, sourceLabels, splitHighlights, stateFromParams, toRequest,
+  MAX_COUNTERPARTY, MAX_QUERY, SORTS, advancedCount, chunkLink, clearFilters, effectiveSort, filterChips, hasFilters, localToday, pageText,
+  paramsFromState, presetLabels, presetRange, searchApi, sortLabels, sourceLabels, splitHighlights, stateFromParams, toRequest,
 } from '../../lib/search';
-import type { DatePreset, Range, SearchItem, SearchResult, SearchState } from '../../lib/search';
+import type { DatePreset, Range, SearchItem, SearchResult, SearchSort, SearchState } from '../../lib/search';
 import { openAskChat } from '../../lib/qa';
 import { FilterMenu } from '../documents/TypeFilterMenu';
 import { openOriginal } from '../documents/original-file';
@@ -154,6 +154,12 @@ export function SearchPage({ user }: { user: User }) {
   const searching = state.q !== '';
   const filtered = hasFilters(state);
   const items = result?.items ?? [];
+  const sort = effectiveSort(state);
+  const chips = filterChips(state, {
+    docType: (code) => docTypeLabel(types, code),
+    folder: (id) => (id === UNFILED ? 'Chưa phân loại' : pathLabel(folders, id) || 'Thư mục'),
+  });
+  const fixes = result?.corrections ?? [];
   const fieldError = (key: keyof SearchState) => request.errors[key] && <small className="search-field-error" role="alert">{request.errors[key]}</small>;
 
   return <section className="search-page">
@@ -189,11 +195,24 @@ export function SearchPage({ user }: { user: User }) {
         Bộ lọc khác{filterCount > 0 && <span className="search-count">{filterCount}</span>}<Icon name="chevron" size={15} />
       </button>
       {filtered && <button type="button" className="text-button search-reset" onClick={resetFilters}>Bỏ lọc</button>}
+      <label className="search-sort">
+        <span className="sr-only">Sắp xếp</span>
+        <select value={sort} onChange={(event) => update({ sort: event.target.value as SearchSort })} aria-label="Sắp xếp kết quả">
+          {SORTS.filter((value) => searching || value !== 'relevance').map((value) => <option key={value} value={value}>{sortLabels[value]}</option>)}
+        </select>
+      </label>
       <div className="search-mode" role="radiogroup" aria-label="Cách tìm">
         {MODES.map(([mode, label, hint]) => <button key={mode} type="button" role="radio" aria-checked={state.mode === mode} title={hint}
           className={state.mode === mode ? 'is-active' : undefined} onClick={() => update({ mode })}>{label}</button>)}
       </div>
     </div>
+
+    {chips.length > 0 && <ul className="search-chips" aria-label="Bộ lọc đang bật">
+      {chips.map((chip) => <li key={chip.key}>
+        <span>{chip.label}</span>
+        <button type="button" onClick={() => update(chip.clear)} aria-label={`Bỏ lọc ${chip.label}`}><Icon name="close" size={13} /></button>
+      </li>)}
+    </ul>}
 
     {panel && <form id="search-advanced" className="search-advanced" onSubmit={applyAdvanced} noValidate>
       <fieldset>
@@ -244,16 +263,18 @@ export function SearchPage({ user }: { user: User }) {
     <div className="search-summary" aria-live="polite">
       {error && <p className="search-error" role="alert">{error}</p>}
       {!error && hasValidationErrors && !panel && <p className="search-error" role="alert">Kiểm tra lại các bộ lọc chưa hợp lệ trong “Bộ lọc khác”.</p>}
+      {fixes.length > 0 && <p className="search-fixed">Đã tìm cả {fixes.map((fix, index) => <span key={fix.from}>{index > 0 && ', '}<strong>{fix.to}</strong> (thay cho “{fix.from}”)</span>)}.</p>}
       {result?.semanticDegraded && <p className="search-degraded">Tìm theo ý nghĩa tạm thời chưa sẵn sàng — đang hiển thị kết quả theo từ khóa.</p>}
       {!error && result && <p>{searching
         ? (items.length ? `${result.totalHint ?? items.length} kết quả cho “${state.q}”` : `Không tìm thấy tài liệu nào cho “${state.q}”.`)
-        : filtered ? (items.length ? 'Tài liệu khớp bộ lọc, mới nhất trước' : 'Không có tài liệu nào khớp bộ lọc.') : 'Tài liệu mới tải lên'}</p>}
+        : filtered ? (items.length ? `Tài liệu khớp bộ lọc, xếp theo ${sortLabels[sort].toLowerCase()}` : 'Không có tài liệu nào khớp bộ lọc.')
+          : sort === 'newest' ? 'Tài liệu mới tải lên' : `Mọi tài liệu, xếp theo ${sortLabels[sort].toLowerCase()}`}</p>}
       {!error && result && !items.length && (searching || filtered) && <p className="search-hint">Thử bỏ bớt bộ lọc, gõ ít từ hơn hoặc dùng từ khác.</p>}
     </div>
 
     {loading && !result && !error && <div className="search-skeleton" aria-hidden="true"><span /><span /><span /></div>}
     <ol className="search-results">
-      {items.map((item) => <SearchCard key={item.document.id} item={item} types={types} folders={folders} opening={opening === item.document.id}
+      {items.map((item) => <SearchCard key={item.document.id} item={item} query={state.q} fixes={fixes} types={types} folders={folders} opening={opening === item.document.id}
         onOpen={() => void view(item.document)} onSummary={() => setSummaryOf(item.document)} />)}
     </ol>
     {result?.nextCursor && <button type="button" className="button-secondary search-load" onClick={() => void loadMore()} disabled={more}>
@@ -265,6 +286,8 @@ export function SearchPage({ user }: { user: User }) {
 
 interface CardProps {
   item: SearchItem;
+  query: string;
+  fixes: readonly { from: string; to: string }[];
   types: readonly DocumentTypeInfo[];
   folders: readonly Folder[];
   opening: boolean;
@@ -272,7 +295,7 @@ interface CardProps {
   onSummary: () => void;
 }
 
-function SearchCard({ item, types, folders, opening, onOpen, onSummary }: CardProps) {
+function SearchCard({ item, query, fixes, types, folders, opening, onOpen, onSummary }: CardProps) {
   const { document, match } = item;
   const folder = document.folderId ? pathLabel([...folders], document.folderId) : '';
   const viewable = canViewOriginal(document);
@@ -303,7 +326,7 @@ function SearchCard({ item, types, folders, opening, onOpen, onSummary }: CardPr
         <button type="button" className="button-secondary" onClick={onSummary}><Icon name="summary" size={15} />Xem tóm tắt</button>
         <button type="button" className="button-secondary" onClick={() => openAskChat({ documentId: document.id })}><Icon name="chat" size={15} />Hỏi tài liệu này</button>
         {match?.chunkId
-          ? <Link className="button-secondary" to={`/review?doc=${document.id}&chunk=${match.chunkId}`}><Icon name="file" size={15} />Xem đúng đoạn</Link>
+          ? <Link className="button-secondary" to={chunkLink(document.id, match.chunkId, query, fixes)}><Icon name="file" size={15} />Xem đúng đoạn</Link>
           : <Link className="button-secondary" to={`/review?doc=${document.id}`}><Icon name="file" size={15} />Thông tin & nhắc hạn</Link>}
       </div>
     </div>

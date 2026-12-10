@@ -48,6 +48,16 @@
 .search-summary p { margin: 0; font-size: 13.5px; color: var(--muted); }
 .search-summary .search-hint { margin-top: 3px; font-size: 12.5px; color: var(--subtle); }
 .search-error { color: var(--berry-dark) !important; }
+.search-sort { display: inline-flex; align-items: center; height: 36px; margin-left: auto; padding: 0 4px 0 10px; border: 1px solid var(--line); border-radius: 9px; background: #ffffff; }
+.search-sort select { height: 100%; border: 0; background: transparent; color: var(--forest); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; outline: 0; }
+.search-sort:focus-within { border-color: var(--leaf); box-shadow: 0 0 0 3px rgba(15, 162, 65, 0.16); }
+.search-sort + .search-mode { margin-left: 0; }
+.search-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: -4px 0 14px; padding: 0; list-style: none; }
+.search-chips li { display: inline-flex; align-items: center; gap: 2px; height: 28px; padding: 0 3px 0 11px; border-radius: 999px; background: var(--lime); color: var(--forest); font-size: 12.5px; font-weight: 600; }
+.search-chips button { display: inline-grid; place-items: center; width: 22px; height: 22px; border: 0; border-radius: 50%; background: transparent; color: var(--forest); cursor: pointer; }
+.search-chips button:hover, .search-chips button:focus-visible { background: rgba(23, 65, 27, 0.14); outline: 0; }
+.search-fixed { color: #2c5a30 !important; }
+.search-fixed strong { color: var(--forest); }
 .search-degraded { display: inline-block; padding: 7px 12px; border-radius: 9px; background: #fdf1dc; color: var(--amber-dark) !important; }
 
 .search-results { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
@@ -82,7 +92,7 @@
   .search-bar input { font-size: 15px; }
   .search-advanced { grid-template-columns: 1fr; padding: 14px; }
   .search-folder select { max-width: 160px; }
-  .search-mode { margin-left: 0; }
+  .search-mode, .search-sort { margin-left: 0; }
   .search-card { padding: 13px 12px; gap: 10px; }
   .search-card .document-type { width: 34px; height: 40px; font-size: 9px; }
   .search-actions .button-secondary { flex: 1 1 auto; }
