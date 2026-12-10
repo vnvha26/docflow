@@ -278,9 +278,9 @@ export class AuthClient {
     return result;
   }
 
-  async download(path: string): Promise<{ blob: Blob; fileName: string | null }> {
+  async download(path: string, options: RequestOptions = {}): Promise<{ blob: Blob; fileName: string | null }> {
     const epoch = this.#epoch;
-    const response = await this.#authorized(path, {});
+    const response = await this.#authorized(path, {}, options);
     if (!response.ok) await this.#decode<never>(response);
     let blob: Blob;
     try { blob = await response.blob(); }

@@ -10,10 +10,11 @@ import { documentsApi } from '../../lib/documents';
 import type { DocumentSummary } from '../../lib/documents';
 import { openAskChat } from '../../lib/qa';
 import {
-  REVIEW_CHANGED, actionLine, announceReviewChange, confidenceLabel, evidenceNote, formatDay, fromForm, highlight, pageLabel, reviewApi, sameForm, toForm,
+  REVIEW_CHANGED, actionLine, announceReviewChange, confidenceLabel, evidenceNote, formatDay, fromForm, highlight, initialPaneMode, pageLabel, reviewApi, sameForm, toForm,
 } from '../../lib/review';
-import type { ExtractionDetail, FormValues, ObligationPreview, ReviewItem } from '../../lib/review';
+import type { ExtractionDetail, FormValues, ObligationPreview, ReviewItem, ReviewPaneMode } from '../../lib/review';
 import { openOriginal } from '../documents/original-file';
+import { OriginalViewer } from './OriginalViewer';
 import './review.css';
 
 const message = (failure: unknown, fallback: string) => (failure instanceof Error && failure.message ? failure.message : fallback);
@@ -54,9 +55,12 @@ export function ReviewPage({ user }: { user: User }) {
   const [preview, setPreview] = useState<ObligationPreview[] | null>(null);
   const [disabled, setDisabled] = useState<Set<string>>(new Set());
   const [active, setActive] = useState<string | null>(null);
+  const [paneMode, setPaneMode] = useState<ReviewPaneMode>('original');
   const [notice, setNotice] = useState('');
   const textPane = useRef<HTMLDivElement>(null);
   const requested = useRef(0);
+  const focusChunkRef = useRef(focusChunk);
+  focusChunkRef.current = focusChunk;
 
   const selected = focusDoc ?? items?.[0]?.documentId ?? null;
   const type = types.find((item) => item.code === draft?.typeCode) ?? null;
@@ -90,6 +94,7 @@ export function ReviewPage({ user }: { user: User }) {
         setFormError('');
         setDisabled(new Set());
         setActive(null);
+        setPaneMode(initialPaneMode(next.document.originalAvailable, focusChunkRef.current));
       }
     } catch (failure) {
       if (ticket !== requested.current) return;
@@ -153,17 +158,22 @@ export function ReviewPage({ user }: { user: User }) {
   const activeEvidence = active ? evidence[active] : undefined;
 
   useEffect(() => {
-    if (!activeEvidence?.chunkId) return;
+    if (paneMode !== 'text' || !activeEvidence?.chunkId) return;
     const node = textPane.current?.querySelector<HTMLElement>(`[data-chunk="${activeEvidence.chunkId}"] mark`)
       ?? textPane.current?.querySelector<HTMLElement>(`[data-chunk="${activeEvidence.chunkId}"]`);
     node?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  }, [activeEvidence]);
+  }, [activeEvidence, paneMode]);
 
   useEffect(() => {
     if (!focusChunk || !detail || detail.document.id !== focusDoc) return;
+    setPaneMode('text');
+  }, [focusChunk, focusDoc, detail?.document.id]);
+
+  useEffect(() => {
+    if (paneMode !== 'text' || !focusChunk || !detail || detail.document.id !== focusDoc) return;
     const node = textPane.current?.querySelector<HTMLElement>(`[data-chunk="${CSS.escape(focusChunk)}"]`);
     node?.scrollIntoView({ block: 'center' });
-  }, [focusChunk, focusDoc, detail]);
+  }, [focusChunk, focusDoc, detail, paneMode]);
 
   function choose(documentId: string) {
     setParams({ doc: documentId });
@@ -262,6 +272,11 @@ export function ReviewPage({ user }: { user: User }) {
     try { await openOriginal(summary, 'view'); } catch (failure) { setFormError(message(failure, 'Chưa mở được bản gốc.')); }
   }
 
+  function inspectEvidence(key: string) {
+    setActive(key);
+    if (evidence[key]?.chunkId) setPaneMode('text');
+  }
+
   const usableTypes = useMemo(() => types.filter((item) => item.fields.length > 0), [types]);
   const canRun = Boolean(detail && !detail.confirmed && detail.document.status === 'SUCCEEDED' && detail.chunks.length);
   const dirty = draft ? isDirty(draft) : false;
@@ -295,26 +310,53 @@ export function ReviewPage({ user }: { user: User }) {
       </ul>
     </aside>
 
-    <div className="review-text" ref={textPane} aria-label="Nội dung tài liệu">
+    <div className="review-text" aria-label="Nội dung tài liệu">
       {!selected && <div className="review-placeholder"><p>Chọn một tài liệu bên trái để xem và xác nhận thông tin.</p><Link to="/" className="button-secondary">Về danh sách tài liệu</Link></div>}
       {selected && detailError && <div className="review-placeholder"><p role="alert">{detailError}</p></div>}
       {selected && !detail && !detailError && <div className="review-skeleton tall" aria-hidden="true"><span /><span /><span /><span /></div>}
       {detail && <>
         <div className="review-text-head">
-          <h2 title={detail.document.title}>{detail.document.title}</h2>
-          {detail.document.originalAvailable && summary && <button type="button" className="button-secondary" onClick={() => void openFile()}><Icon name="eye" size={15} />Mở bản gốc</button>}
-          <button type="button" className="button-secondary" onClick={() => openAskChat({ documentId: detail.document.id })}><Icon name="chat" size={15} />Hỏi tài liệu này</button>
+          <div className="review-text-title">
+            <h2 title={detail.document.title}>{detail.document.title}</h2>
+            <div className="review-mode-tabs" role="tablist" aria-label="Chế độ xem tài liệu">
+              <button type="button" role="tab" aria-selected={paneMode === 'original'} className={paneMode === 'original' ? 'active' : ''}
+                disabled={!detail.document.originalAvailable} onClick={() => setPaneMode('original')}>Bản gốc</button>
+              <button type="button" role="tab" aria-selected={paneMode === 'text'} className={paneMode === 'text' ? 'active' : ''}
+                onClick={() => setPaneMode('text')}>Văn bản đã đọc</button>
+            </div>
+          </div>
+          <div className="review-head-actions">
+            {detail.document.originalAvailable && summary && <button type="button" className="button-secondary" onClick={() => void openFile()} title="Mở bản gốc ở tab mới">
+              <Icon name="eye" size={15} />Tab mới
+            </button>}
+            <button type="button" className="button-secondary" onClick={() => openAskChat({ documentId: detail.document.id })}>
+              <Icon name="chat" size={15} />Hỏi tài liệu này
+            </button>
+          </div>
         </div>
-        {detail.chunks.length === 0 && <p className="review-muted">Tài liệu này không có nội dung chữ đọc được. Bạn vẫn có thể nhập thông tin bằng tay ở bên phải.</p>}
-        {detail.chunks.map((chunk) => {
-          const [before, mark, after] = highlightChunk && highlightChunk.chunkId !== null ? highlight(chunk, highlightChunk.charStart, highlightChunk.charEnd) : [chunk.content, '', ''];
-          const page = pageLabel(chunk);
-          return <div className={`review-chunk${chunk.id === focusChunk ? ' is-focused' : ''}`} data-chunk={chunk.id} key={chunk.id}>
-            {page && <span className="review-page-label">{page}</span>}
-            <p>{before}{mark && <mark>{mark}</mark>}{after}</p>
-          </div>;
-        })}
-        {detail.chunksTruncated && <p className="review-muted">Tài liệu dài — chỉ hiện phần đầu và các đoạn được trích dẫn.</p>}
+        <div className="review-pane-body">
+          {detail.document.originalAvailable && <OriginalViewer
+            userId={user.id}
+            documentId={detail.document.id}
+            title={detail.document.title}
+            mimeType={detail.document.mimeType}
+            hidden={paneMode !== 'original'}
+            onOpenNewTab={summary ? () => void openFile() : undefined}
+            onSwitchToText={() => setPaneMode('text')}
+          />}
+          <div className="review-chunks" ref={textPane} hidden={paneMode !== 'text'}>
+            {detail.chunks.length === 0 && <p className="review-muted">Tài liệu này không có nội dung chữ đọc được. Bạn vẫn có thể nhập thông tin bằng tay ở bên phải.</p>}
+            {detail.chunks.map((chunk) => {
+              const [before, mark, after] = highlightChunk && highlightChunk.chunkId !== null ? highlight(chunk, highlightChunk.charStart, highlightChunk.charEnd) : [chunk.content, '', ''];
+              const page = pageLabel(chunk);
+              return <div className={`review-chunk${chunk.id === focusChunk ? ' is-focused' : ''}`} data-chunk={chunk.id} key={chunk.id}>
+                {page && <span className="review-page-label">{page}</span>}
+                <p>{before}{mark && <mark>{mark}</mark>}{after}</p>
+              </div>;
+            })}
+            {detail.chunksTruncated && <p className="review-muted">Tài liệu dài — chỉ hiện phần đầu và các đoạn được trích dẫn.</p>}
+          </div>
+        </div>
       </>}
     </div>
 
@@ -354,7 +396,7 @@ export function ReviewPage({ user }: { user: User }) {
                   maxLength={field.kind === 'string' ? field.maxLength ?? 200 : undefined} placeholder={field.kind === 'money' ? '0' : undefined} />}
               <span id={`${id}-note`} className="review-note-wrap">
                 {error ? <span className="review-note warning">{error}</span>
-                  : note.tone !== 'none' && <button type="button" className={`review-note ${note.tone}`} onClick={() => setActive(field.key)} tabIndex={-1}>{note.text}</button>}
+                  : note.tone !== 'none' && <button type="button" className={`review-note ${note.tone}`} onClick={() => inspectEvidence(field.key)} tabIndex={-1}>{note.text}</button>}
               </span>
             </div>;
           })}

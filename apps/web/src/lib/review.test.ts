@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { DocumentTypeField } from './document-types.ts';
 import {
-  actionLine, confidenceLabel, evidenceNote, formatDay, formatMoney, formatMoneyInput, fromForm, highlight, leadLabel, pageLabel,
+  actionLine, confidenceLabel, evidenceNote, formatDay, formatMoney, formatMoneyInput, fromForm, highlight, initialPaneMode, inlineOriginalKind, leadLabel, pageLabel,
   parseMoneyInput, recurrenceLabel, sameForm, toForm,
 } from './review.ts';
 import type { Evidence } from './review.ts';
@@ -85,4 +85,17 @@ test('the quoted text is highlighted inside its chunk, even when the quote cross
   assert.equal(pageLabel(chunk), 'Trang 1');
   assert.equal(pageLabel({ pageFrom: 2, pageTo: 3 }), 'Trang 2–3');
   assert.equal(pageLabel({ pageFrom: null, pageTo: null }), null);
+});
+
+test('review pane picks the original by default unless a specific text chunk is targeted or no original exists', () => {
+  assert.equal(initialPaneMode(true, null), 'original');
+  assert.equal(initialPaneMode(true, 'chunk-1'), 'text');
+  assert.equal(initialPaneMode(false, null), 'text');
+  assert.equal(inlineOriginalKind('application/pdf'), 'pdf');
+  assert.equal(inlineOriginalKind('image/jpeg'), 'image');
+  assert.equal(inlineOriginalKind('image/webp'), 'image');
+  assert.equal(inlineOriginalKind('application/vnd.openxmlformats-officedocument.wordprocessingml.document'), 'docx');
+  assert.equal(inlineOriginalKind('text/plain'), 'text');
+  assert.equal(inlineOriginalKind('text/markdown'), 'text');
+  assert.equal(inlineOriginalKind('application/octet-stream'), 'unsupported');
 });

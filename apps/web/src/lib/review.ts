@@ -227,3 +227,21 @@ export function pageLabel(chunk: Pick<Chunk, 'pageFrom' | 'pageTo'>): string | n
   if (!chunk.pageFrom) return null;
   return chunk.pageTo && chunk.pageTo !== chunk.pageFrom ? `Trang ${chunk.pageFrom}–${chunk.pageTo}` : `Trang ${chunk.pageFrom}`;
 }
+
+export type ReviewPaneMode = 'original' | 'text';
+export type InlineOriginalKind = 'pdf' | 'image' | 'docx' | 'text' | 'unsupported';
+
+const DOCX_TYPE = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+
+export function inlineOriginalKind(mimeType: string): InlineOriginalKind {
+  if (mimeType === 'application/pdf') return 'pdf';
+  if (mimeType.startsWith('image/')) return 'image';
+  if (mimeType === DOCX_TYPE) return 'docx';
+  if (mimeType === 'text/plain' || mimeType === 'text/markdown') return 'text';
+  return 'unsupported';
+}
+
+export function initialPaneMode(originalAvailable: boolean, focusChunk: string | null): ReviewPaneMode {
+  if (focusChunk) return 'text';
+  return originalAvailable ? 'original' : 'text';
+}

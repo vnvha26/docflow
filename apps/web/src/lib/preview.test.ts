@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { DOCX_FAILED, escapeHtml, layoutPage, layoutPolicy, previewPage } from './preview.ts';
+import { DOCX_FAILED, escapeHtml, layoutDocument, layoutPage, layoutPolicy, previewDocument, previewPage } from './preview.ts';
 
 test('the DOCX preview sits in a sandboxed frame without scripts, and the title cannot break out', () => {
   const hostile = '<p>Hợp đồng</p><script>alert(1)</script><a href="javascript:alert(2)">x</a>" onload="alert(3)';
@@ -47,4 +47,15 @@ test('the layout viewer refuses data or a nonce that could break out of the page
   assert.throws(() => layoutPage('x', 'AAAA</script>', scripts, nonce), /INVALID_BASE64/);
   assert.throws(() => layoutPage('x', 'AAAA', scripts, 'short'), /INVALID_NONCE/);
   assert.throws(() => layoutPage('x', 'AAAA', scripts, `${nonce}" onload="x`), /INVALID_NONCE/);
+});
+
+test('inline document helpers preserve the same CSP and nonce validation without an outer header shell', () => {
+  const html = previewDocument('<p>Nội dung</p>');
+  assert.ok(html.includes(`Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'"`));
+  assert.ok(!html.includes('<iframe'));
+  const doc = layoutDocument('UEsDBA==', { jszip: 'var a = 1;', docxPreview: 'var b = 2;' }, nonce);
+  assert.ok(doc.includes(`content="${layoutPolicy(nonce)}"`));
+  assert.ok(doc.includes(DOCX_FAILED));
+  assert.ok(!doc.includes('<iframe'));
+  assert.throws(() => layoutDocument('bad!', { jszip: '', docxPreview: '' }, nonce), /INVALID_BASE64/);
 });
