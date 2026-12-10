@@ -18,7 +18,6 @@ export interface DocumentSummary {
   updatedAt: string;
   pageCount: number | null;
   summaryStatus: SummaryStatus | null;
-  originalInTrash: boolean;
   organizing: boolean;
   extractionStatus?: 'PENDING' | 'CONFIRMED' | null;
   extractedHeadline?: string | null;
@@ -225,8 +224,8 @@ export function problemMessage(document: Pick<DocumentSummary, 'status' | 'probl
     ?? (document.status === 'FAILED' ? 'Chưa đọc được tệp do lỗi tạm thời. Tải lại đúng tệp này để thử lại.' : 'Không đọc được nội dung tệp này.');
 }
 
-export interface UploadDecision { mode: 'new' | 'supplement'; targetId?: string }
-export interface UploadResult { document: DocumentSummary; duplicate: boolean; renamed: boolean; supplemented: boolean; conflict?: DuplicateCheck }
+export interface UploadDecision { mode: 'new' }
+export interface UploadResult { document: DocumentSummary; duplicate: boolean; renamed: boolean; conflict?: DuplicateCheck }
 
 export interface StorageUsage { encryptedBytes: number; quotaBytes: number }
 
@@ -295,15 +294,13 @@ const statusLabels: Record<DocumentStatus, string> = {
   PENDING: 'Chờ đọc nội dung…', PROCESSING: 'Đang đọc nội dung…', SUCCEEDED: 'Đã đọc nội dung', FAILED: 'Chưa đọc được', UNSUPPORTED: 'Không đọc được',
 };
 
-type InfoFields = 'file' | 'pageCount' | 'status' | 'problem' | 'originalInTrash' | 'originalAvailable' | 'originalDeleting' | 'organizing';
+type InfoFields = 'file' | 'pageCount' | 'status' | 'problem' | 'organizing';
 
 export function infoLine(document: Pick<DocumentSummary, InfoFields>, typeName: string | null = null): string {
   const parts = typeName ? [typeName, fileTypeLabel(document)] : [fileTypeLabel(document)];
   if (document.pageCount) parts.push(`${document.pageCount.toLocaleString('vi-VN')} trang`);
   if (document.status === 'SUCCEEDED' || document.problem === IMAGE_NO_TEXT) parts.push(formatBytes(document.file.byteSize));
   else parts.push(statusLabels[document.status]);
-  if (document.originalInTrash) parts.push('Bản gốc trong thùng rác');
-  else if (!isProcessing(document) && !document.originalAvailable && !document.originalDeleting) parts.push('Không còn bản gốc');
   if (document.organizing) parts.push('Đang chờ phân loại');
   return parts.join(' · ');
 }
@@ -352,7 +349,6 @@ export const documentsApi = {
     if (folderId) form.append('folderId', folderId);
     if (autoOrganize) form.append('autoOrganize', 'true');
     if (decision) form.append('onDuplicate', decision.mode);
-    if (decision?.targetId) form.append('targetId', decision.targetId);
     return authClient.upload<UploadResult>('/documents', form, { asUser: userId, onProgress });
   },
   check(sha256: string, size: number, folderId: string | null, userId: string) {
@@ -386,8 +382,5 @@ export const documentsApi = {
   },
   requestSummary(id: string, userId: string) {
     return authClient.request<SummaryView>(`/documents/${encodeURIComponent(id)}/summary`, { method: 'POST' }, { asUser: userId });
-  },
-  deleteOriginal(id: string) {
-    return authClient.request<DocumentSummary>(`/documents/${encodeURIComponent(id)}/original`, { method: 'DELETE' });
   },
 };

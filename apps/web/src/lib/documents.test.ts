@@ -9,7 +9,7 @@ import type { DocumentFilters, DocumentStatus, DocumentSummary, DocumentTypeFilt
 const doc = (patch: Partial<DocumentSummary> = {}): DocumentSummary => ({
   id: '00000000-0000-4000-8000-000000000001', title: 'Hợp đồng', createdAt: '2026-11-01T00:00:00.000Z', updatedAt: '2026-11-02T00:00:00.000Z',
   typeCode: null, folderId: null, status: 'SUCCEEDED', problem: null, file: { name: 'a.pdf', mimeType: 'application/pdf', byteSize: 1000 },
-  originalAvailable: true, originalDeleting: false, pageCount: null, summaryStatus: null, originalInTrash: false, organizing: false, ...patch,
+  originalAvailable: true, originalDeleting: false, pageCount: null, summaryStatus: null, organizing: false, ...patch,
 });
 const file = (mimeType: string) => ({ name: 'a', mimeType, byteSize: 1 });
 const STATUSES: DocumentStatus[] = ['PENDING', 'PROCESSING', 'SUCCEEDED', 'FAILED', 'UNSUPPORTED'];
@@ -33,8 +33,7 @@ test('info line: type, pages, then size once read or the reading state; a missin
   assert.equal(infoLine(doc({ file: file(DOCX_MIME), status: 'PENDING' })), 'DOCX · Chờ đọc nội dung…');
   assert.equal(infoLine(doc({ file: file('text/plain'), status: 'PROCESSING', pageCount: 0 })), 'TXT · Đang đọc nội dung…');
   assert.equal(infoLine(doc({ status: 'UNSUPPORTED' })), 'PDF · Không đọc được');
-  assert.equal(infoLine(doc({ pageCount: 2, originalAvailable: false, originalInTrash: true })), 'PDF · 2 trang · 1000 B · Bản gốc trong thùng rác');
-  assert.equal(infoLine(doc({ pageCount: 2, originalAvailable: false })), 'PDF · 2 trang · 1000 B · Không còn bản gốc');
+  assert.equal(infoLine(doc({ pageCount: 2, originalAvailable: false })), 'PDF · 2 trang · 1000 B', 'there is no separate "original" state any more');
   assert.equal(infoLine(doc({ originalAvailable: false, originalDeleting: true })), 'PDF · 1000 B', 'still being deleted: the page shows that separately');
   assert.equal(infoLine(doc({ status: 'PENDING', originalAvailable: false })), 'PDF · Chờ đọc nội dung…');
   assert.match(infoLine(doc({ pageCount: 1200 })), /^PDF · 1[.\s ]?200 trang · /);

@@ -7,7 +7,6 @@
 .trash-row + .trash-row::before { content: ''; position: absolute; top: 0; left: 10px; right: 10px; border-top: 1px solid var(--sage); }
 .trash-row:hover { background: var(--mist); }
 .trash-kind { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 11px; background: var(--sage); color: #2c5a30; flex-shrink: 0; }
-.trash-kind.kind-original { background: #fff5e2; color: var(--amber-dark); }
 .trash-kind.kind-document { background: var(--sage); color: #3f4d40; }
 .trash-skeleton-icon { width: 40px; height: 40px; border-radius: 11px; flex-shrink: 0; }
 .trash-info { flex: 1; min-width: 0; }

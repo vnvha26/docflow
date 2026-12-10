@@ -19,7 +19,7 @@ before(async () => {
   db = new PGlite({ extensions: { vector, pg_trgm } });
   const dirs = (await readdir(MIGRATIONS, { withFileTypes: true }))
     .filter((d) => d.isDirectory()).map((d) => d.name).sort();
-  assert.equal(dirs.length, 22);
+  assert.equal(dirs.length, 23);
   for (const dir of dirs) await db.exec(await readFile(new URL(`${dir}/migration.sql`, MIGRATIONS), 'utf8'));
   await db.exec(`INSERT INTO "DocumentType" ("code","name","pathTemplate","fieldSchema")
                  VALUES ('RENTAL_CONTRACT','Hợp đồng thuê nhà','Hợp đồng/Thuê nhà/{year}','{"type":"object"}')`);
@@ -489,19 +489,27 @@ test('trash items: one per target, the right target for each kind, a real expiry
   await rejects(insert, [b.user, 'DOCUMENT', a.doc, null], 'TrashItem_documentId_userId_fkey');
   await rejects(insert, [b.user, 'FOLDER', null, box], 'TrashItem_folderId_userId_fkey');
   await db.query(insert, [a.user, 'DOCUMENT', a.doc, null]);
-  await db.query(insert, [a.user, 'ORIGINAL', a.doc, null]);
   await db.query(insert, [a.user, 'FOLDER', null, box]);
-  await rejects(insert, [a.user, 'DOCUMENT', a.doc, null], 'TrashItem_document_kind_key');
+  await rejects(insert, [a.user, 'DOCUMENT', a.doc, null], 'TrashItem_document_key');
   await rejects(insert, [a.user, 'FOLDER', null, box], 'TrashItem_folder_key');
-  for (const [kind, documentId, folderId] of [['FOLDER', a.doc, null], ['DOCUMENT', null, box], ['ORIGINAL', a.doc, box], ['DOCUMENT', null, null]]) {
+  for (const [kind, documentId, folderId] of [['FOLDER', a.doc, null], ['DOCUMENT', null, box], ['DOCUMENT', a.doc, box], ['DOCUMENT', null, null]]) {
     await rejects(insert, [a.user, kind, documentId, folderId], 'TrashItem_target_check');
   }
   await rejects(`INSERT INTO "TrashItem" ("userId","kind","documentId","name","expiresAt") VALUES ($1,'DOCUMENT',$2,'x', now() - interval '1 day')`, [b.user, b.doc], 'TrashItem_expiry_check');
   await rejects(`INSERT INTO "TrashItem" ("userId","kind","documentId","name","expiresAt","documentCount") VALUES ($1,'DOCUMENT',$2,'x', now() + interval '1 day', -1)`, [b.user, b.doc], 'TrashItem_counts_check');
   await db.query(`DELETE FROM "Folder" WHERE "id" = $1`, [box]);
-  assert.equal((await one(`SELECT count(*)::int AS count FROM "TrashItem" WHERE "userId" = $1`, [a.user])).count, 2);
+  assert.equal((await one(`SELECT count(*)::int AS count FROM "TrashItem" WHERE "userId" = $1`, [a.user])).count, 1);
   await db.query(`DELETE FROM "User" WHERE "id" = $1`, [a.user]);
   assert.equal((await one(`SELECT count(*)::int AS count FROM "TrashItem"`)).count, 0);
+});
+
+test('the separate "delete original" state is gone: no ORIGINAL trash kind and no originalTrashedAt column', async () => {
+  const kinds = (await db.query(`SELECT e."enumlabel" FROM pg_enum e JOIN pg_type t ON t."oid" = e."enumtypid" WHERE t."typname" = 'TrashKind' ORDER BY e."enumsortorder"`)).rows;
+  assert.deepEqual(kinds.map((row) => row.enumlabel), ['DOCUMENT', 'FOLDER']);
+  const column = await db.query(`SELECT 1 FROM information_schema.columns WHERE table_name = 'Document' AND column_name = 'originalTrashedAt'`);
+  assert.equal(column.rows.length, 0);
+  const a = await seedUser('a');
+  await rejects(`INSERT INTO "TrashItem" ("userId","kind","documentId","name","expiresAt") VALUES ($1,'ORIGINAL',$2,'x', now() + interval '1 day')`, [a.user, a.doc], 'TrashKind');
 });
 
 test('summaries: one per version, same owner and document, the status matches what is stored, a photo template only on a ready one, and an edit needs no model', async () => {

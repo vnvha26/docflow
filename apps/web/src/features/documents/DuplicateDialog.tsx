@@ -12,14 +12,14 @@ interface Props {
 }
 
 const ALL_LABELS: Record<DuplicateChoice, string> = {
-  skip: 'Không tải tất cả', new: 'Tải mới tất cả', restore: 'Khôi phục tất cả từ thùng rác', supplement: 'Bổ sung bản gốc cho tất cả',
+  skip: 'Không tải tất cả', new: 'Tải mới tất cả', restore: 'Khôi phục tất cả từ thùng rác',
 };
 
 export function DuplicateDialog({ questions, onSubmit }: Props) {
   const [choices, setChoices] = useState<Record<string, DuplicateChoice>>(() =>
     Object.fromEntries(questions.map((question) => [question.key, defaultChoice(question.check)])));
   const choiceOf = (question: DuplicateQuestion) => choices[question.key] ?? defaultChoice(question.check);
-  const offered = (['skip', 'new', 'restore', 'supplement'] as DuplicateChoice[]).filter((choice) =>
+  const offered = (['skip', 'new', 'restore'] as DuplicateChoice[]).filter((choice) =>
     questions.filter((question) => question.check.options.includes(choice)).length > 1);
   const skipAll = () => onSubmit(Object.fromEntries(questions.map((question) => [question.key, 'skip' as const])));
 

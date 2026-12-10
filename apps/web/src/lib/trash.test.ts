@@ -18,7 +18,6 @@ test('days left are rounded up and never negative', () => {
 
 test('an item says what it is, what it holds and where it was', () => {
   assert.equal(entryTitle({ kind: 'DOCUMENT', name: 'Hợp đồng' }), 'Hợp đồng');
-  assert.equal(entryTitle({ kind: 'ORIGINAL', name: 'Hợp đồng' }), 'Bản gốc của “Hợp đồng”');
   assert.equal(contentsLabel({ kind: 'DOCUMENT', documentCount: 0, folderCount: 0 }), null);
   assert.equal(contentsLabel({ kind: 'FOLDER', documentCount: 3, folderCount: 2 }), '2 thư mục con, 3 tài liệu');
   assert.equal(contentsLabel({ kind: 'FOLDER', documentCount: 0, folderCount: 0 }), '0 tài liệu');
@@ -35,8 +34,6 @@ test('the restore message says where the item went and whether its name changed'
   assert.equal(restoreMessage(result({ moved: true })), 'Thư mục cũ không còn nên tài liệu được đưa về “Chưa phân loại”.');
   assert.equal(restoreMessage(result({ kind: 'FOLDER', name: 'Nhà' })), 'Đã khôi phục thư mục về cấp ngoài cùng.');
   assert.equal(restoreMessage(result({ kind: 'FOLDER', moved: true, location: 'Gốc' })), 'Thư mục cũ không còn nên thư mục được đưa về “Gốc”.');
-  assert.equal(restoreMessage(result({ kind: 'ORIGINAL' })), 'Đã khôi phục bản gốc của “Hợp đồng”; xem và tải lại được ngay.');
-  assert.equal(restoreMessage(result({ kind: 'ORIGINAL', inTrash: true })), 'Đã khôi phục bản gốc của “Hợp đồng”, nhưng tài liệu này vẫn đang nằm trong thùng rác; hãy khôi phục cả tài liệu để xem được.');
 });
 
 test('a folder about to be deleted counts every subfolder and document inside', () => {
@@ -53,10 +50,10 @@ test('undo picks exactly the trash items of what was just deleted', () => {
   const entry = (id: string, kind: TrashEntry['kind'], documentId: string | null, folderId: string | null): TrashEntry => ({
     id, kind, documentId, folderId, name: id, location: null, documentCount: 0, folderCount: 0, deletedAt: '2026-11-13T00:00:00.000Z', expiresAt: '2026-12-13T00:00:00.000Z',
   });
-  const entries = [entry('t1', 'DOCUMENT', 'd1', null), entry('t2', 'ORIGINAL', 'd1', null), entry('t3', 'DOCUMENT', 'd2', null), entry('t4', 'FOLDER', null, 'f1'), entry('t5', 'DOCUMENT', 'd3', null)];
+  const entries = [entry('t1', 'DOCUMENT', 'd1', null), entry('t2', 'FOLDER', null, 'f2'), entry('t3', 'DOCUMENT', 'd2', null), entry('t4', 'FOLDER', null, 'f1'), entry('t5', 'DOCUMENT', 'd3', null)];
   const ids = (kind: TrashEntry['kind'], targets: string[]) => undoTargets(entries, { kind, ids: targets }).map((item) => item.id);
   assert.deepEqual(ids('DOCUMENT', ['d1', 'd3']), ['t1', 't5']);
-  assert.deepEqual(ids('ORIGINAL', ['d1']), ['t2']);
+  assert.deepEqual(ids('FOLDER', ['f2', 'f1']), ['t2', 't4']);
   assert.deepEqual(ids('FOLDER', ['f1']), ['t4']);
   assert.deepEqual(ids('FOLDER', ['d1']), [], 'a document id never matches a folder item');
   assert.deepEqual(ids('DOCUMENT', []), []);

@@ -191,7 +191,7 @@ export class SummaryService {
     return db.fileCopy.findFirst({
       where: {
         versionId, userId, kind: 'ENCRYPTED_COPY', state: 'AVAILABLE', encryptionKeyRef: { not: null },
-        document: { deletedAt: null, originalTrashedAt: null },
+        document: { deletedAt: null },
       },
       orderBy: { createdAt: 'desc' },
       select: { id: true, storageKey: true, encryptionKeyRef: true, version: { select: { mimeType: true, byteSize: true } } },

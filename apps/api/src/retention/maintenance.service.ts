@@ -144,7 +144,7 @@ export class MaintenanceService {
       JOIN "Document" d ON d."id" = v."documentId" AND d."deletedAt" IS NULL
       WHERE v."number" = (SELECT max(w."number") FROM "DocumentVersion" w WHERE w."documentId" = v."documentId")
         AND ((v."parseState" = 'SUCCEEDED' AND EXISTS (SELECT 1 FROM "DocumentChunk" c WHERE c."versionId" = v."id"))
-          OR (v."parseState" = 'UNSUPPORTED' AND v."parseErrorCode" = 'IMAGE_NO_TEXT' AND d."originalTrashedAt" IS NULL
+          OR (v."parseState" = 'UNSUPPORTED' AND v."parseErrorCode" = 'IMAGE_NO_TEXT'
             AND EXISTS (SELECT 1 FROM "FileCopy" f WHERE f."versionId" = v."id" AND f."kind" = 'ENCRYPTED_COPY' AND f."state" = 'AVAILABLE')))
         AND NOT EXISTS (SELECT 1 FROM "Summary" s WHERE s."versionId" = v."id")
       ORDER BY v."createdAt"
@@ -209,7 +209,7 @@ export class MaintenanceService {
       SELECT v."userId", 'EMBED', v."documentId", v."id", ${JSON.stringify({ scope: CHUNK_SCOPE })}::jsonb,
         'embed-chunks:' || v."id" || ':' || md5(${model}) || ':r' || n."total"::text, ${EMBED_PRIORITY}, ${EMBED_ATTEMPTS}, now()
       FROM "DocumentVersion" v
-      JOIN "Document" d ON d."id" = v."documentId" AND d."deletedAt" IS NULL AND d."originalTrashedAt" IS NULL
+      JOIN "Document" d ON d."id" = v."documentId" AND d."deletedAt" IS NULL
       JOIN LATERAL (
         SELECT count(*) AS "total",
           count(*) FILTER (WHERE a."status" = 'DEAD' AND a."idempotencyKey" LIKE 'embed-chunks:' || v."id" || ':' || md5(${model}) || ':%') AS "dead"

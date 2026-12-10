@@ -19,7 +19,6 @@ export interface DocumentSummary {
   updatedAt: Date;
   pageCount: number | null;
   summaryStatus: SummaryStatus | null;
-  originalInTrash: boolean;
   organizing: boolean;
   extractionStatus: 'PENDING' | 'CONFIRMED' | null;
   extractedHeadline: string | null;
@@ -57,7 +56,6 @@ export interface UploadResult {
   document: DocumentSummary;
   duplicate: boolean;
   renamed: boolean;
-  supplemented: boolean;
   conflict?: DuplicateCheck;
 }
 

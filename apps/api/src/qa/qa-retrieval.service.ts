@@ -101,7 +101,7 @@ export class QaRetrievalService {
         ) SELECT tree."id" FROM tree)`);
     }
     return Prisma.sql`
-      SELECT d."id", d."originalTrashedAt", v."id" AS "versionId"
+      SELECT d."id", v."id" AS "versionId"
       FROM "Document" d
       JOIN LATERAL (SELECT w."id" FROM "DocumentVersion" w WHERE w."documentId" = d."id" ORDER BY w."number" DESC LIMIT 1) v ON true
       WHERE ${Prisma.join(where, ' AND ')}`;
@@ -162,7 +162,6 @@ export class QaRetrievalService {
       WITH b AS (${this.base(userId, scope)})
       SELECT c."id", count(*) OVER () AS "total"
       FROM b JOIN "DocumentChunk" c ON c."versionId" = b."versionId" AND c."documentId" = b."id" AND c."userId" = ${userId}::uuid
-      WHERE b."originalTrashedAt" IS NULL
       ORDER BY c."ordinal"
       LIMIT ${this.config.qa.topChunks + 1}`;
     if (!rows.length) return { order, truncated: false };
@@ -180,7 +179,7 @@ export class QaRetrievalService {
       SELECT c."id" AS "chunkId", c."documentId"
       FROM b JOIN "DocumentChunk" c ON c."versionId" = b."versionId" AND c."documentId" = b."id" AND c."userId" = ${userId}::uuid
       CROSS JOIN q
-      WHERE b."originalTrashedAt" IS NULL AND c."searchVector" @@ q.tsq
+      WHERE c."searchVector" @@ q.tsq
       ORDER BY ts_rank_cd(c."searchVector", q.tsq, 32) DESC, c."ordinal", c."id"
       LIMIT ${QA_KEYWORD_CHUNKS}`;
   }
@@ -248,7 +247,6 @@ export class QaRetrievalService {
       FROM b JOIN "ChunkEmbedding" e ON e."documentId" = b."id" AND e."versionId" = b."versionId"
       CROSS JOIN q
       WHERE e."userId" = ${userId}::uuid AND e."model" = ${model} AND vector_dims(e."embedding") = ${vector.length}
-        AND b."originalTrashedAt" IS NULL
       ORDER BY e."embedding" <=> q.v, e."chunkId"
       LIMIT ${QA_SEMANTIC_CHUNKS}`;
     return rows.filter((row) => Number.isFinite(row.similarity) && row.similarity! >= this.config.qa.semanticMin);

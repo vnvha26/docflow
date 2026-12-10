@@ -2,36 +2,24 @@ import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Icon } from '../../components/Brand';
 import { ApiError, StaleSessionError } from '../../lib/api';
-import { documentsApi, isProcessing } from '../../lib/documents';
+import { documentsApi } from '../../lib/documents';
 import type { DocumentSummary } from '../../lib/documents';
 import { openAskChat } from '../../lib/qa';
 import { openOriginal } from './original-file';
 
-type Layer = 'original' | 'all';
-
 interface Props {
   document: DocumentSummary;
-  onChange: (next: DocumentSummary) => void;
   onRemove: () => void;
   onRename: () => void;
   onMove: () => void;
 }
 
-const LABELS: Record<Layer, { label: string; hint: string }> = {
-  original: { label: 'Xóa bản gốc', hint: 'Bản gốc vào thùng rác; tên, thông tin và tóm tắt của tài liệu vẫn giữ.' },
-  all: { label: 'Xóa', hint: 'Tài liệu vào thùng rác; khôi phục được trong 30 ngày.' },
-};
-
-export function DocumentOptions({ document, onChange, onRemove, onRename, onMove }: Props) {
-  const [removing, setRemoving] = useState<Layer | null>(null);
+export function DocumentOptions({ document, onRemove, onRename, onMove }: Props) {
+  const [removing, setRemoving] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [error, setError] = useState('');
   const [flipUp, setFlipUp] = useState(false);
   const menu = useRef<HTMLDetailsElement>(null);
-  const available: Layer[] = [
-    ...(document.originalAvailable && !isProcessing(document) ? ['original' as const] : []),
-    'all',
-  ];
 
   useEffect(() => {
     function close(event: Event) {
@@ -69,22 +57,16 @@ export function DocumentOptions({ document, onChange, onRemove, onRename, onMove
     } finally { setDownloading(false); }
   }
 
-  async function remove(layer: Layer) {
-    setRemoving(layer); setError('');
+  async function remove() {
+    setRemoving(true); setError('');
     try {
-      if (layer === 'all') {
-        await documentsApi.remove(document.id);
-        onRemove();
-        return;
-      }
-      const next = await documentsApi.deleteOriginal(document.id);
-      if (menu.current) menu.current.open = false;
-      onChange(next);
+      await documentsApi.remove(document.id);
+      onRemove();
     } catch (failure) {
       if (failure instanceof StaleSessionError) return;
-      if (failure instanceof ApiError && failure.status === 404 && layer === 'all') { onRemove(); return; }
+      if (failure instanceof ApiError && failure.status === 404) { onRemove(); return; }
       setError(failure instanceof ApiError ? failure.message : 'Chưa thể xóa. Vui lòng thử lại.');
-    } finally { setRemoving(null); }
+    } finally { setRemoving(false); }
   }
 
   return <details ref={menu} className="document-menu" onToggle={toggled}>
@@ -97,8 +79,8 @@ export function DocumentOptions({ document, onChange, onRemove, onRename, onMove
       {document.originalAvailable && <button type="button" className="text-button menu-item" onClick={download} disabled={downloading}>
         {downloading ? 'Đang tải…' : 'Tải bản gốc'}
       </button>}
-      {available.map((layer) => <button key={layer} type="button" className="text-button danger menu-item" title={LABELS[layer].hint}
-        disabled={removing !== null} onClick={() => remove(layer)}>{removing === layer ? 'Đang xóa…' : LABELS[layer].label}</button>)}
+      <button type="button" className="text-button danger menu-item" title="Tài liệu vào thùng rác; khôi phục được trong 30 ngày."
+        disabled={removing} onClick={remove}>{removing ? 'Đang xóa…' : 'Xóa'}</button>
       {error && <p className="field-error" role="alert">{error}</p>}
     </div>
   </details>;

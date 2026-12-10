@@ -21,15 +21,10 @@ export class UploadDocumentDto {
   @IsIn(['true', 'false'], { message: 'Lựa chọn tự phân loại không hợp lệ.' })
   autoOrganize?: 'true' | 'false';
 
-  @ApiPropertyOptional({ enum: ['new', 'supplement'], description: 'Lựa chọn khi tệp trùng nội dung với tài liệu đã có: new = tải thành tài liệu mới; supplement = bổ sung bản gốc cho targetId. Bỏ trống = server tự xử lý hoặc báo trùng.' })
+  @ApiPropertyOptional({ enum: ['new'], description: 'Lựa chọn khi tệp trùng nội dung với tài liệu đã có: new = vẫn tải thành tài liệu mới. Bỏ trống = server báo trùng.' })
   @IsOptional()
-  @IsIn(['new', 'supplement'], { message: 'Lựa chọn khi trùng không hợp lệ.' })
-  onDuplicate?: 'new' | 'supplement';
-
-  @ApiPropertyOptional({ format: 'uuid', description: 'Tài liệu nhận bản gốc khi onDuplicate = supplement.' })
-  @ValidateIf((object: UploadDocumentDto, value: unknown) => value !== undefined || object.onDuplicate === 'supplement')
-  @IsUUID(undefined, { message: 'Tài liệu cần bổ sung bản gốc không hợp lệ.' })
-  targetId?: string;
+  @IsIn(['new'], { message: 'Lựa chọn khi trùng không hợp lệ.' })
+  onDuplicate?: 'new';
 }
 
 export class CheckDuplicateDto {
