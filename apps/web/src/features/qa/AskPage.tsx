@@ -11,7 +11,7 @@ import type { DocumentSummary } from '../../lib/documents';
 import { flattenTree, foldersApi } from '../../lib/folders';
 import type { Folder } from '../../lib/folders';
 import {
-  MAX_QUESTION, POLL_MS, SUGGESTIONS, citationLink, citationPage, citationSourceLabels, errorText, isWaiting, mergeTurn, qaApi, questionError,
+  MAX_QUESTION, POLL_MS, SUGGESTIONS, citationLink, sourcesSummary, citationPage, citationSourceLabels, errorText, isWaiting, mergeTurn, qaApi, questionError,
   quotaLeft, scopeNames, scopeText, splitAnswer,
 } from '../../lib/qa';
 import type { Citation, Conversation, ConversationDetail, QaScope, Quota, Turn } from '../../lib/qa';
@@ -74,6 +74,7 @@ export function AskWorkspace({ user, variant, activeId, docParam, focusTick = 0,
   const [renaming, setRenaming] = useState<string | null>(null);
   const [title, setTitle] = useState('');
   const [focused, setFocused] = useState<string | null>(null);
+  const [openSources, setOpenSources] = useState<ReadonlySet<string>>(() => new Set());
   const [opening, setOpening] = useState<string | null>(null);
   const [visible, setVisible] = useState(() => typeof document === 'undefined' || document.visibilityState === 'visible');
   const thread = useRef<HTMLDivElement>(null);
@@ -290,10 +291,22 @@ export function AskWorkspace({ user, variant, activeId, docParam, focusTick = 0,
     }
   }
 
+  function toggleSources(turnId: string) {
+    setOpenSources((current) => {
+      const next = new Set(current);
+      if (next.has(turnId)) next.delete(turnId);
+      else next.add(turnId);
+      return next;
+    });
+  }
+
   function focusCitation(turnId: string, index: number) {
     const key = `${turnId}:${index}`;
     setFocused(key);
-    window.document.getElementById(`cite-${variant}-${key}`)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    setOpenSources((current) => (current.has(turnId) ? current : new Set(current).add(turnId)));
+    window.requestAnimationFrame(() => {
+      window.document.getElementById(`cite-${variant}-${key}`)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
   }
 
   const left = quotaLeft(quota);
@@ -387,6 +400,7 @@ export function AskWorkspace({ user, variant, activeId, docParam, focusTick = 0,
         {loadingDetail && !detail && <div className="ask-skeleton" aria-hidden="true"><span /><span /></div>}
         {detail?.truncated && <p className="ask-note">Chỉ hiển thị 100 lượt gần nhất.</p>}
         {detail?.turns.map((turn) => <TurnView key={turn.id} variant={variant} turn={turn} focused={focused} opening={opening}
+          sourcesOpen={!popup || openSources.has(turn.id)} onToggleSources={() => toggleSources(turn.id)}
           onCite={(index) => focusCitation(turn.id, index)} onRetry={() => void retry(turn)} onOriginal={(citation) => void viewOriginal(citation)} onNavigate={onNavigate} />)}
       </div>
 
@@ -412,13 +426,15 @@ interface TurnProps {
   turn: Turn;
   focused: string | null;
   opening: string | null;
+  sourcesOpen: boolean;
+  onToggleSources: () => void;
   onCite: (index: number) => void;
   onRetry: () => void;
   onOriginal: (citation: Citation) => void;
   onNavigate?: () => void;
 }
 
-function TurnView({ variant, turn, focused, opening, onCite, onRetry, onOriginal, onNavigate }: TurnProps) {
+function TurnView({ variant, turn, focused, opening, sourcesOpen, onToggleSources, onCite, onRetry, onOriginal, onNavigate }: TurnProps) {
   const known = turn.citations.map((citation) => citation.index);
   return <article className="ask-turn">
     <p className="ask-bubble ask-user">{turn.question}</p>
@@ -438,7 +454,11 @@ function TurnView({ variant, turn, focused, opening, onCite, onRetry, onOriginal
         <button type="button" className="button-secondary" onClick={onRetry}><Icon name="restore" size={15} />Thử lại</button>
       </div>}
       {turn.retrievalMode === 'keyword' && turn.status !== 'PENDING' && <p className="ask-note">Đang dùng tìm theo từ khóa do tìm theo ý nghĩa tạm thời chưa sẵn sàng.</p>}
-      {turn.citations.length > 0 && <ol className="ask-sources" aria-label="Nguồn trích dẫn">
+      {turn.citations.length > 0 && variant === 'popup' && <button type="button" className={`ask-sources-toggle${sourcesOpen ? ' is-open' : ''}`}
+        aria-expanded={sourcesOpen} aria-controls={`sources-${variant}-${turn.id}`} onClick={onToggleSources}>
+        <span>{sourcesSummary(turn.citations)}</span><Icon name="chevron" size={14} />
+      </button>}
+      {turn.citations.length > 0 && sourcesOpen && <ol id={`sources-${variant}-${turn.id}`} className="ask-sources" aria-label="Nguồn trích dẫn">
         {turn.citations.map((citation) => {
           const key = `${turn.id}:${citation.index}`;
           const page = citationPage(citation);

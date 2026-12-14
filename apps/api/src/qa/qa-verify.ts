@@ -1,5 +1,7 @@
 import { extractSnippet, foldVietnamese, foldWithMap } from '../search/search-text';
-import { AnswerOutput, MAX_CITATIONS, NOT_FOUND_ANSWER, QUOTE_MAX_CHARS, QaSource, SourceKind, clipText, collapse, qaQueryTerms, sourceMetaLine } from './qa-text';
+import {
+  AnswerOutput, MAX_CITATIONS, NOT_FOUND_ANSWER, QUOTE_MAX_CHARS, QaSource, SourceKind, clipText, collapse, qaQueryTerms, sourceHeader, sourceMetaLine,
+} from './qa-text';
 
 export interface QuestionCitation {
   index: number;
@@ -44,6 +46,58 @@ export function locateQuote(sourceText: string, quote: string): string | null {
   return extractSnippet(text, present, QUOTE_MAX_CHARS)?.snippet ?? null;
 }
 
+export function stripCopiedHeader(quote: string, source: QaSource): { rest: string | null; stripped: boolean } {
+  const text = trimQuote(quote);
+  const { folded, origin } = foldWithMap(text);
+  const id = foldVietnamese(`[${source.id}]`);
+  for (const header of [sourceHeader(source), sourceMetaLine(source)]) {
+    const target = foldVietnamese(collapse(header));
+    for (const prefix of [`${id} ${target}`, target]) {
+      if (!folded.startsWith(prefix)) continue;
+      const rest = text.slice(origin[prefix.length]).replace(/^[\s·:.,;\-–—]+/, '');
+      return { rest: rest.length >= 2 ? rest : null, stripped: true };
+    }
+  }
+  return { rest: quote, stripped: false };
+}
+
+const NEIGHBOR_LABELS = ['(cuoi doan truoc)', '(dau doan sau)'] as const;
+
+function stripNeighborLabel(quote: string): string {
+  const text = trimQuote(quote);
+  const { folded, origin } = foldWithMap(text);
+  for (const label of NEIGHBOR_LABELS) {
+    if (!folded.startsWith(label)) continue;
+    return text.slice(origin[label.length]).replace(/^[\s….:–—-]+/, '');
+  }
+  return quote;
+}
+
+interface Located { quote: string; chunkId: string | null; pageFrom: number | null; pageTo: number | null }
+
+function inContent(source: QaSource, quote: string): Located | null {
+  const clean = stripNeighborLabel(quote);
+  const main = locateQuote(source.text, clean);
+  if (main) return { quote: main, chunkId: source.chunkId, pageFrom: source.pageFrom, pageTo: source.pageTo };
+  for (const neighbor of [source.before, source.after]) {
+    if (!neighbor?.text) continue;
+    const found = locateQuote(neighbor.text, clean);
+    if (found) return { quote: found, chunkId: neighbor.chunkId, pageFrom: neighbor.pageFrom, pageTo: neighbor.pageTo };
+  }
+  return null;
+}
+
+function locateCitation(source: QaSource, quote: string): Located | null {
+  const { rest, stripped } = stripCopiedHeader(quote, source);
+  const meta = (): Located | null => {
+    const found = locateQuote(sourceMetaLine(source), quote);
+    return found ? { quote: found, chunkId: source.chunkId, pageFrom: source.pageFrom, pageTo: source.pageTo } : null;
+  };
+  if (rest === null) return meta();
+  if (stripped) return inContent(source, rest);
+  return inContent(source, quote) ?? meta();
+}
+
 function notFound(): VerifiedAnswer {
   return { status: 'NOT_FOUND', answer: NOT_FOUND_ANSWER, citations: [], citedDocumentIds: [] };
 }
@@ -60,13 +114,13 @@ function tidy(text: string): string {
 export function verifyAnswer(output: AnswerOutput, sources: readonly QaSource[]): VerifiedAnswer {
   if (!output.found) return notFound();
   const byId = new Map(sources.map((source) => [source.id.toUpperCase(), source]));
-  const verified = new Map<string, { source: QaSource; quote: string }>();
+  const verified = new Map<string, { source: QaSource; located: Located }>();
   for (const citation of output.citations) {
     const id = citation.source.trim().toUpperCase();
     const source = byId.get(id);
     if (!source || verified.has(id)) continue;
-    const quote = locateQuote(source.text, citation.quote) ?? locateQuote(sourceMetaLine(source), citation.quote);
-    if (quote) verified.set(id, { source, quote });
+    const located = locateCitation(source, citation.quote);
+    if (located) verified.set(id, { source, located });
   }
   if (!verified.size) return notFound();
   const order: string[] = [];
@@ -87,10 +141,10 @@ export function verifyAnswer(output: AnswerOutput, sources: readonly QaSource[])
   }));
   if (!answer) return notFound();
   const citations = kept.map((id, index): QuestionCitation => {
-    const { source, quote } = verified.get(id)!;
+    const { source, located } = verified.get(id)!;
     return {
       index: index + 1, source: source.kind, documentId: source.documentId, documentTitle: source.documentTitle,
-      chunkId: source.chunkId, pageFrom: source.pageFrom, pageTo: source.pageTo, quote,
+      chunkId: located.chunkId, pageFrom: located.pageFrom, pageTo: located.pageTo, quote: located.quote,
     };
   });
   return { status: 'ANSWERED', answer, citations, citedDocumentIds: [...new Set(citations.map((citation) => citation.documentId))] };

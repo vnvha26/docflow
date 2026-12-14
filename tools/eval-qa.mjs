@@ -226,7 +226,8 @@ async function main() {
     };
     console.table(report.metrics);
     await mkdir(new URL('docs/eval/', root), { recursive: true });
-    const file = new URL(`docs/eval/qa-${report.createdAt.slice(0, 10)}.json`, root);
+    const label = process.env.EVAL_LABEL ? `-${process.env.EVAL_LABEL.replace(/[^a-z0-9-]/gi, "")}` : "";
+    const file = new URL(`docs/eval/qa-${report.createdAt.slice(0, 10)}${label}.json`, root);
     await writeFile(file, `${JSON.stringify(report, null, 2)}\n`);
     console.log(`Đã lưu kết quả: ${decodeURIComponent(file.pathname).replace(/^\/([A-Za-z]:)/, '$1')}`);
   } finally {

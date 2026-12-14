@@ -122,10 +122,68 @@ export function citationPage(citation: Pick<Citation, 'pageFrom' | 'pageTo'>): s
   return citation.pageTo !== null && citation.pageTo !== citation.pageFrom ? `trang ${citation.pageFrom}–${citation.pageTo}` : `trang ${citation.pageFrom}`;
 }
 
+export const MAX_LINK_QUOTE = 160;
+
 export function citationLink(citation: Citation): string {
   const query = new URLSearchParams({ doc: citation.documentId });
-  if (citation.chunkId) query.set('chunk', citation.chunkId);
+  if (citation.chunkId) {
+    query.set('chunk', citation.chunkId);
+    const quote = citation.quote.replace(/\s+/g, ' ').trim();
+    if (quote) query.set('quote', Array.from(quote).slice(0, MAX_LINK_QUOTE).join(''));
+  }
   return `/review?${query}`;
+}
+
+const MARKS = /[\u0300-\u036f]/g;
+const foldChar = (char: string) => char.normalize('NFD').toLowerCase().replace(/đ/g, 'd').replace(MARKS, '');
+
+function comparable(text: string): { value: string; starts: number[]; ends: number[] } {
+  let value = '';
+  const starts: number[] = [];
+  const ends: number[] = [];
+  let index = 0;
+  let space = true;
+  for (const char of text) {
+    const next = index + char.length;
+    if (/\s/.test(char)) {
+      if (!space) {
+        value += ' ';
+        starts.push(index);
+        ends.push(next);
+      }
+      space = true;
+    } else {
+      const folded = foldChar(char);
+      if (folded.length) {
+        value += folded;
+        for (let unit = 0; unit < folded.length; unit++) {
+          starts.push(index);
+          ends.push(next);
+        }
+        space = false;
+      } else if (ends.length && !space) {
+        ends[ends.length - 1] = next;
+      }
+    }
+    index = next;
+  }
+  return { value, starts, ends };
+}
+
+export function quoteRange(text: string, quote: string): [number, number] | null {
+  const wanted = comparable(quote).value.trim();
+  if (wanted.length < 4 || !text) return null;
+  const haystack = comparable(text);
+  const at = haystack.value.indexOf(wanted);
+  if (at < 0) return null;
+  return [haystack.starts[at], haystack.ends[at + wanted.length - 1]];
+}
+
+export function sourcesSummary(citations: readonly Pick<Citation, 'documentTitle'>[]): string {
+  const titles = [...new Set(citations.map((citation) => citation.documentTitle))];
+  const shown = titles.slice(0, 2).map((title) => (title.length > 28 ? `${title.slice(0, 27)}…` : title));
+  const more = titles.length > 2 ? ` +${titles.length - 2}` : '';
+  return `${citations.length} nguồn trích dẫn · ${shown.join(', ')}${more}`;
 }
 
 export function questionError(text: string): string | null {
