@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  addDays, badgeCount, dayHeading, daysBetween, dueLabel, groupTimeline, groupWeek, leadsLabel, normalizeLeads, replaceTask, snoozedLabel, taskQueryString,
-  timelineQuery, todayIn, totalsLabel,
+  SNOOZE_MAX_DAYS, addDays, badgeCount, dayHeading, daysBetween, defaultSnoozeInput, dueLabel, groupTimeline, groupWeek, leadsLabel, normalizeLeads,
+  replaceTask, snoozedLabel, taskQueryString, timelineQuery, toLocalDateTimeInput, todayIn, totalsLabel,
 } from './tasks.ts';
 import type { TaskEvent } from './tasks.ts';
 
@@ -65,4 +65,13 @@ test('queries for the timeline ranges and history are built for the API', () => 
   assert.equal(taskQueryString({}), '');
   const items = [task('a', '2026-12-20'), task('b', '2026-12-21')];
   assert.deepEqual(replaceTask(items, task('b', '2026-12-21', { status: 'DONE' })).map((item) => item.status), ['UPCOMING', 'DONE']);
+});
+
+test('custom snooze dialog prefills tomorrow 09:00 and bounds choices between 2 minutes and 90 days', () => {
+  const now = new Date(2026, 11, 14, 21, 15, 0);
+  assert.equal(toLocalDateTimeInput(now), '2026-12-14T21:15');
+  const bounds = defaultSnoozeInput(now);
+  assert.equal(bounds.value, '2026-12-15T09:00');
+  assert.equal(bounds.min, '2026-12-14T21:17');
+  assert.equal(new Date(bounds.max).getTime() > now.getTime() + (SNOOZE_MAX_DAYS - 1) * 86_400_000, true);
 });

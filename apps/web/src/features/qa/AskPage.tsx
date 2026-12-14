@@ -6,7 +6,7 @@ import { ApiError, StaleSessionError } from '../../lib/api';
 import type { User } from '../../lib/api';
 import { documentTypesApi } from '../../lib/document-types';
 import type { DocumentTypeInfo } from '../../lib/document-types';
-import { documentsApi } from '../../lib/documents';
+import { canAskDocument, documentsApi } from '../../lib/documents';
 import type { DocumentSummary } from '../../lib/documents';
 import { flattenTree, foldersApi } from '../../lib/folders';
 import type { Folder } from '../../lib/folders';
@@ -15,7 +15,10 @@ import {
   quotaLeft, scopeNames, scopeText, splitAnswer,
 } from '../../lib/qa';
 import type { Citation, Conversation, ConversationDetail, QaScope, Quota, Turn } from '../../lib/qa';
+import { searchApi } from '../../lib/search';
+import { ConfirmDialog } from '../documents/FolderDialogs';
 import { openOriginal } from '../documents/original-file';
+import '../documents/documents.css';
 import './ask.css';
 
 const SCOPES: QaScope[] = ['ALL', 'DOCUMENT', 'DOC_TYPE', 'FOLDER'];
@@ -65,6 +68,10 @@ export function AskWorkspace({ user, variant, activeId, docParam, focusTick = 0,
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [draft, setDraft] = useState<Draft>({ scope: docParam ? 'DOCUMENT' : 'ALL', documentId: docParam ?? '', docType: '', folderId: '' });
   const [documents, setDocuments] = useState<DocumentSummary[]>([]);
+  const [docCursor, setDocCursor] = useState<string | null>(null);
+  const [docFilter, setDocFilter] = useState('');
+  const [searchedDocs, setSearchedDocs] = useState<DocumentSummary[] | null>(null);
+  const [loadingMoreDocs, setLoadingMoreDocs] = useState(false);
   const [types, setTypes] = useState<DocumentTypeInfo[]>([]);
   const [folders, setFolders] = useState<Folder[]>([]);
   const [text, setText] = useState('');
@@ -73,6 +80,7 @@ export function AskWorkspace({ user, variant, activeId, docParam, focusTick = 0,
   const [drawer, setDrawer] = useState(false);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [title, setTitle] = useState('');
+  const [confirmDelete, setConfirmDelete] = useState<Conversation | null>(null);
   const [focused, setFocused] = useState<string | null>(null);
   const [openSources, setOpenSources] = useState<ReadonlySet<string>>(() => new Set());
   const [opening, setOpening] = useState<string | null>(null);
@@ -104,16 +112,48 @@ export function AskWorkspace({ user, variant, activeId, docParam, focusTick = 0,
     let active = true;
     documentTypesApi.list(user.id).then((list) => { if (active) setTypes(list); }).catch(() => undefined);
     foldersApi.tree().then((tree) => { if (active) setFolders(tree.folders); }).catch(() => undefined);
-    documentsApi.list(undefined, { sort: 'updated' }).then(async (page) => {
+    documentsApi.list(undefined, { sort: 'updated', limit: 50 }).then(async (page) => {
       let items = page.items;
       if (docParam && !items.some((item) => item.id === docParam)) {
         const extra = await documentsApi.get(docParam).catch(() => null);
         if (extra) items = [extra, ...items];
       }
-      if (active) setDocuments(items);
+      if (active) {
+        setDocuments(items);
+        setDocCursor(page.nextCursor);
+      }
     }).catch(() => undefined);
     return () => { active = false; };
   }, [user.id, docParam]);
+
+  useEffect(() => {
+    const query = docFilter.trim();
+    if (!query || draft.scope !== 'DOCUMENT') {
+      setSearchedDocs(null);
+      return;
+    }
+    let active = true;
+    const timer = window.setTimeout(() => {
+      searchApi.search(user.id, new URLSearchParams({ q: query, mode: 'keyword' }))
+        .then((found) => { if (active) setSearchedDocs(found.items.map((entry) => entry.document)); })
+        .catch(() => { if (active) setSearchedDocs(null); });
+    }, 250);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [docFilter, draft.scope, user.id]);
+
+  async function loadMoreDocs() {
+    if (!docCursor || loadingMoreDocs) return;
+    setLoadingMoreDocs(true);
+    try {
+      const page = await documentsApi.list(docCursor, { sort: 'updated', limit: 50 });
+      setDocuments((current) => [...current, ...page.items.filter((item) => !current.some((seen) => seen.id === item.id))]);
+      setDocCursor(page.nextCursor);
+    } catch {
+      return;
+    } finally {
+      setLoadingMoreDocs(false);
+    }
+  }
 
   useEffect(() => {
     if (!activeId && docParam) setDraft((current) => ({ ...current, scope: 'DOCUMENT', documentId: docParam }));
@@ -256,15 +296,10 @@ export function AskWorkspace({ user, variant, activeId, docParam, focusTick = 0,
   }
 
   async function remove(conversation: Conversation) {
-    if (!window.confirm(`Xóa cuộc trò chuyện “${conversation.title}”? Các câu hỏi và câu trả lời trong đó sẽ mất.`)) return;
-    try {
-      await qaApi.remove(user.id, conversation.id);
-      setConversations((items) => items.filter((item) => item.id !== conversation.id));
-      if (activeId === conversation.id) open(null);
-      void refreshList();
-    } catch (failure) {
-      if (!(failure instanceof StaleSessionError)) setError(message(failure, 'Chưa xóa được cuộc trò chuyện.'));
-    }
+    await qaApi.remove(user.id, conversation.id);
+    setConversations((items) => items.filter((item) => item.id !== conversation.id));
+    if (activeId === conversation.id) open(null);
+    void refreshList();
   }
 
   async function loadMore() {
@@ -316,6 +351,13 @@ export function AskWorkspace({ user, variant, activeId, docParam, focusTick = 0,
   const blocked = sending || waiting || scopeMissing || unavailable || left === 0 || !text.trim();
   const recentForDocument = !detail && docParam ? conversations.find((item) => item.scope.documentId === docParam) : undefined;
   const folderRows = flattenTree(folders);
+  const chosenDoc = draft.documentId ? documents.find((item) => item.id === draft.documentId) : undefined;
+  const visibleDocs = searchedDocs
+    ? (chosenDoc && !searchedDocs.some((item) => item.id === chosenDoc.id) ? [chosenDoc, ...searchedDocs] : searchedDocs)
+    : documents;
+  const fullPageUrl = activeId
+    ? `/ask?c=${encodeURIComponent(activeId)}`
+    : draft.scope === 'DOCUMENT' && draft.documentId ? `/ask?doc=${encodeURIComponent(draft.documentId)}` : '/ask';
 
   return <section className={popup ? 'ask-page is-popup' : 'ask-page'}>
     <aside className={`ask-sidebar${drawer ? ' is-open' : ''}`} aria-label="Cuộc trò chuyện">
@@ -336,7 +378,7 @@ export function AskWorkspace({ user, variant, activeId, docParam, focusTick = 0,
             </button>}
           {renaming !== item.id && <span className="ask-item-actions">
             <button type="button" className="text-button" aria-label={`Đổi tên ${item.title}`} title="Đổi tên" onClick={() => { setRenaming(item.id); setTitle(item.title); }}>Sửa</button>
-            <button type="button" className="text-button danger" aria-label={`Xóa ${item.title}`} title="Xóa" onClick={() => void remove(item)}><Icon name="trash" size={14} /></button>
+            <button type="button" className="text-button danger" aria-label={`Xóa ${item.title}`} title="Xóa" onClick={() => setConfirmDelete(item)}><Icon name="trash" size={14} /></button>
           </span>}
         </li>)}
       </ol>
@@ -361,6 +403,7 @@ export function AskWorkspace({ user, variant, activeId, docParam, focusTick = 0,
           </div>}
         {popup && <div className="ask-head-actions">
           {detail && <button type="button" className="ask-icon-btn" onClick={() => open(null)} aria-label="Cuộc trò chuyện mới" title="Cuộc trò chuyện mới"><Icon name="chat" size={16} /></button>}
+          <Link className="ask-icon-btn" to={fullPageUrl} aria-label="Mở toàn trang Hỏi đáp" title="Mở toàn trang"><Icon name="expand" size={16} /></Link>
           {onClose && <button type="button" className="ask-icon-btn" onClick={onClose} aria-label="Đóng hộp thoại hỏi đáp" title="Đóng (Esc)"><Icon name="close" size={17} /></button>}
         </div>}
       </header>
@@ -371,12 +414,21 @@ export function AskWorkspace({ user, variant, activeId, docParam, focusTick = 0,
             {SCOPES.map((scope) => <button key={scope} type="button" role="radio" aria-checked={draft.scope === scope}
               className={draft.scope === scope ? 'is-active' : undefined} onClick={() => setDraft({ ...draft, scope })}>{scopeNames[scope]}</button>)}
           </div>
-          {draft.scope === 'DOCUMENT' && <label className="ask-pick">Tài liệu
-            <select value={draft.documentId} onChange={(event) => setDraft({ ...draft, documentId: event.target.value })}>
-              <option value="">Chọn tài liệu…</option>
-              {documents.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}
+          {draft.scope === 'DOCUMENT' && <div className="ask-pick">
+            <label htmlFor={`ask-doc-${variant}`}>Tài liệu</label>
+            {(documents.length > 8 || docCursor !== null || docFilter !== '') && <input type="search" className="ask-doc-search" value={docFilter}
+              onChange={(event) => setDocFilter(event.target.value)} placeholder="Gõ tên tài liệu để lọc nhanh…" aria-label="Tìm tên tài liệu" />}
+            <select id={`ask-doc-${variant}`} value={draft.documentId} onChange={(event) => setDraft({ ...draft, documentId: event.target.value })}>
+              <option value="">{docFilter.trim() && visibleDocs.length === 0 ? 'Không tìm thấy tài liệu khớp tên' : 'Chọn tài liệu…'}</option>
+              {visibleDocs.map((item) => {
+                const usable = canAskDocument(item);
+                return <option key={item.id} value={item.id} disabled={!usable}>{usable ? item.title : `${item.title} (chưa đọc được)`}</option>;
+              })}
             </select>
-          </label>}
+            {!docFilter.trim() && docCursor && <button type="button" className="text-button ask-doc-more" onClick={() => void loadMoreDocs()} disabled={loadingMoreDocs}>
+              {loadingMoreDocs ? 'Đang tải…' : 'Tải thêm danh sách tài liệu…'}
+            </button>}
+          </div>}
           {draft.scope === 'DOC_TYPE' && <label className="ask-pick">Loại tài liệu
             <select value={draft.docType} onChange={(event) => setDraft({ ...draft, docType: event.target.value })}>
               <option value="">Chọn loại…</option>
@@ -418,6 +470,10 @@ export function AskWorkspace({ user, variant, activeId, docParam, focusTick = 0,
       </p>
     </div>
     {drawer && <button type="button" className="ask-backdrop" aria-label="Đóng lịch sử" onClick={() => setDrawer(false)} />}
+    {confirmDelete && <ConfirmDialog kicker="XÓA CUỘC TRÒ CHUYỆN" title={`Xóa “${confirmDelete.title}”?`} label="Xóa cuộc trò chuyện" cancelLabel="Giữ lại"
+      onSubmit={() => remove(confirmDelete)} onClose={() => setConfirmDelete(null)}>
+      <p className="dialog-note">Các câu hỏi và câu trả lời trong cuộc trò chuyện này sẽ bị xóa vĩnh viễn.</p>
+    </ConfirmDialog>}
   </section>;
 }
 

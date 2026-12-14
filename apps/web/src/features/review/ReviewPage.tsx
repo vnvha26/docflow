@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Icon } from '../../components/Brand';
+import { Modal } from '../../components/Modal';
 import { announceTasksChange } from '../../lib/tasks';
 import { ApiError } from '../../lib/api';
 import type { User } from '../../lib/api';
@@ -52,6 +53,8 @@ export function ReviewPage({ user }: { user: User }) {
   const [types, setTypes] = useState<DocumentTypeInfo[]>([]);
   const [filter, setFilter] = useState('');
   const [items, setItems] = useState<ReviewItem[] | null>(null);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [pendingCount, setPendingCount] = useState(0);
   const [listError, setListError] = useState('');
   const [detail, setDetail] = useState<ExtractionDetail | null>(null);
@@ -65,7 +68,10 @@ export function ReviewPage({ user }: { user: User }) {
   const [preview, setPreview] = useState<ObligationPreview[] | null>(null);
   const [disabled, setDisabled] = useState<Set<string>>(new Set());
   const [active, setActive] = useState<string | null>(null);
+  const [pdfPage, setPdfPage] = useState<number | null>(null);
   const [paneMode, setPaneMode] = useState<ReviewPaneMode>('original');
+  const [mobilePane, setMobilePane] = useState<'form' | 'doc'>('form');
+  const [discardTo, setDiscardTo] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
   const textPane = useRef<HTMLDivElement>(null);
   const requested = useRef(0);
@@ -82,12 +88,28 @@ export function ReviewPage({ user }: { user: User }) {
     try {
       const page = await reviewApi.queue(user.id, { typeCode: filter || undefined });
       setItems(page.items);
+      setNextCursor(page.nextCursor);
       setPendingCount(page.pendingCount);
       setListError('');
     } catch (failure) {
       setListError(message(failure, 'Chưa tải được hàng chờ duyệt.'));
     }
   }, [user.id, filter]);
+
+  async function loadMoreQueue() {
+    if (!nextCursor || loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const page = await reviewApi.queue(user.id, { typeCode: filter || undefined, cursor: nextCursor });
+      setItems((current) => [...(current ?? []), ...page.items.filter((item) => !current?.some((seen) => seen.metadataId === item.metadataId))]);
+      setNextCursor(page.nextCursor);
+      setPendingCount(page.pendingCount);
+    } catch (failure) {
+      setListError(message(failure, 'Chưa tải thêm được hàng chờ.'));
+    } finally {
+      setLoadingMore(false);
+    }
+  }
 
   const loadDetail = useCallback(async (documentId: string, keepDraft = false) => {
     const ticket = ++requested.current;
@@ -104,7 +126,9 @@ export function ReviewPage({ user }: { user: User }) {
         setFormError('');
         setDisabled(new Set());
         setActive(null);
+        setPdfPage(null);
         setPaneMode(initialPaneMode(next.document.originalAvailable, focusChunkRef.current));
+        setMobilePane(focusChunkRef.current ? 'doc' : 'form');
       }
     } catch (failure) {
       if (ticket !== requested.current) return;
@@ -186,7 +210,12 @@ export function ReviewPage({ user }: { user: User }) {
     node?.scrollIntoView({ block: 'center' });
   }, [focusChunk, focusDoc, detail, paneMode]);
 
-  function choose(documentId: string) {
+  function choose(documentId: string, force = false) {
+    if (!force && documentId !== selected && draft && isDirty(draft)) {
+      setDiscardTo(documentId);
+      return;
+    }
+    setDiscardTo(null);
     setParams({ doc: documentId });
   }
 
@@ -226,7 +255,7 @@ export function ReviewPage({ user }: { user: User }) {
       const wasPending = Boolean(detail.pending);
       const next = wasPending ? nextAfter(detail.document.id) : null;
       await loadQueue();
-      if (next) choose(next);
+      if (next) choose(next, true);
       else { setDetail(saved); setDraft(initialDraft(saved, types)); }
     } catch (failure) {
       if (failure instanceof ApiError && failure.status === 409) { setStale(true); setFormError(failure.message); }
@@ -247,7 +276,7 @@ export function ReviewPage({ user }: { user: User }) {
       announceTasksChange();
       const next = nextAfter(detail.document.id);
       await loadQueue();
-      if (next) choose(next); else await loadDetail(detail.document.id);
+      if (next) choose(next, true); else await loadDetail(detail.document.id);
     } catch (failure) {
       if (failure instanceof ApiError && failure.status === 409) setStale(true);
       setFormError(message(failure, 'Chưa bỏ được gợi ý. Vui lòng thử lại.'));
@@ -288,15 +317,28 @@ export function ReviewPage({ user }: { user: User }) {
 
   function inspectEvidence(key: string) {
     setActive(key);
-    if (evidence[key]?.chunkId) setPaneMode('text');
+    const hit = evidence[key];
+    if (hit?.pageFrom) setPdfPage(hit.pageFrom);
+    if (hit?.chunkId) {
+      setPaneMode('text');
+      setMobilePane('doc');
+    }
   }
 
   const usableTypes = useMemo(() => types.filter((item) => item.fields.length > 0), [types]);
   const canRun = Boolean(detail && !detail.confirmed && detail.document.status === 'SUCCEEDED' && detail.chunks.length);
   const dirty = draft ? isDirty(draft) : false;
   const highlightChunk = activeEvidence?.chunkId ? activeEvidence : null;
+  const showActiveObligations = Boolean(detail && detail.confirmed && !detail.pending && !dirty && detail.obligations.length > 0);
 
-  return <section className="review-page">
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [dirty]);
+
+  return <section className={`review-page${selected ? '' : ' is-empty'}`}>
     <aside className="review-list" aria-label="Tài liệu chờ duyệt">
       <div className="review-list-head">
         <h1>Cần duyệt <span className="review-count">{pendingCount}</span></h1>
@@ -309,10 +351,10 @@ export function ReviewPage({ user }: { user: User }) {
       {items === null && !listError && <div className="review-skeleton" aria-hidden="true"><span /><span /><span /></div>}
       {items?.length === 0 && <div className="review-empty">
         <Icon name="check" size={22} />
-        <p>Không còn gì cần duyệt.</p>
-        <span>Thông tin AI đọc được từ hóa đơn, hợp đồng, phiếu bảo hành sẽ hiện ở đây để bạn kiểm tra.</span>
+        <p>{filter ? 'Không có tài liệu loại này chờ duyệt.' : 'Không còn gì cần duyệt.'}</p>
+        <span>{filter ? 'Thử chuyển sang mục “Tất cả” để xem các loại khác.' : 'Thông tin AI đọc được từ hóa đơn, hợp đồng, phiếu bảo hành sẽ hiện ở đây để bạn kiểm tra.'}</span>
       </div>}
-      <ul>
+      {Boolean(items?.length) && <ul>
         {items?.map((item) => <li key={item.metadataId}>
           <button type="button" className={`review-card${item.documentId === selected ? ' selected' : ''}`} onClick={() => choose(item.documentId)} aria-current={item.documentId === selected}>
             <span className="review-card-top"><span className="file-badge">{badge(item.mimeType)}</span><strong>{item.title}</strong></span>
@@ -321,12 +363,30 @@ export function ReviewPage({ user }: { user: User }) {
             <span className="review-card-meta">{item.filled}/{item.total} trường{item.ungrounded > 0 && <em> · {item.ungrounded} cần kiểm tra</em>}</span>
           </button>
         </li>)}
-      </ul>
+      </ul>}
+      {nextCursor && <button type="button" className="text-button review-more" onClick={() => void loadMoreQueue()} disabled={loadingMore}>
+        {loadingMore ? 'Đang tải…' : 'Xem thêm'}
+      </button>}
     </aside>
 
-    <div className="review-text" aria-label="Nội dung tài liệu">
-      {!selected && <div className="review-placeholder"><p>Chọn một tài liệu bên trái để xem và xác nhận thông tin.</p><Link to="/" className="button-secondary">Về danh sách tài liệu</Link></div>}
-      {selected && detailError && <div className="review-placeholder"><p role="alert">{detailError}</p></div>}
+    {selected && <div className="review-mobile-switch" role="tablist" aria-label="Chuyển khung trên màn hình nhỏ">
+      <button type="button" role="tab" aria-selected={mobilePane === 'form'} className={mobilePane === 'form' ? 'active' : ''} onClick={() => setMobilePane('form')}>Thông tin & nhắc hạn</button>
+      <button type="button" role="tab" aria-selected={mobilePane === 'doc'} className={mobilePane === 'doc' ? 'active' : ''} onClick={() => setMobilePane('doc')}>Nội dung tài liệu</button>
+    </div>}
+
+    <div className={`review-text${selected && mobilePane !== 'doc' ? ' is-mobile-hidden' : ''}`} aria-label="Nội dung tài liệu">
+      {!selected && items === null && !listError && <div className="review-skeleton tall" aria-hidden="true"><span /><span /><span /></div>}
+      {!selected && items !== null && <div className="review-placeholder review-done-state">
+        <span className="review-done-icon"><Icon name="check" size={26} /></span>
+        <strong>{filter ? 'Không có tài liệu nào khớp bộ lọc này' : 'Mọi giấy tờ đã được duyệt xong'}</strong>
+        <p>Khi bạn tải lên hóa đơn, hợp đồng hay giấy bảo hành mới, thông tin AI trích xuất sẽ xuất hiện tại đây. Bạn cũng có thể mở bất kỳ tài liệu nào và chọn “Thông tin & nhắc hạn…” để nhập hoặc chỉnh sửa lại.</p>
+        <div className="review-placeholder-actions">
+          {filter && <button type="button" className="button-secondary" onClick={() => setFilter('')}>Xem tất cả loại</button>}
+          <Link to="/" className="button-secondary">Về danh sách tài liệu</Link>
+          <Link to="/tasks" className="button-secondary">Xem Việc cần làm</Link>
+        </div>
+      </div>}
+      {selected && detailError && <div className="review-placeholder"><p role="alert">{detailError}</p><Link to="/" className="button-secondary">Về danh sách tài liệu</Link></div>}
       {selected && !detail && !detailError && <div className="review-skeleton tall" aria-hidden="true"><span /><span /><span /><span /></div>}
       {detail && <>
         <div className="review-text-head">
@@ -354,6 +414,7 @@ export function ReviewPage({ user }: { user: User }) {
             documentId={detail.document.id}
             title={detail.document.title}
             mimeType={detail.document.mimeType}
+            page={pdfPage}
             hidden={paneMode !== 'original'}
             onOpenNewTab={summary ? () => void openFile() : undefined}
             onSwitchToText={() => setPaneMode('text')}
@@ -377,7 +438,7 @@ export function ReviewPage({ user }: { user: User }) {
       </>}
     </div>
 
-    <form className="review-form" onSubmit={(event) => void save(event)} onKeyDown={shortcut} noValidate>
+    {selected && <form className={`review-form${mobilePane !== 'form' ? ' is-mobile-hidden' : ''}`} onSubmit={(event) => void save(event)} onKeyDown={shortcut} noValidate>
       {detail && draft && <>
         <div className="review-form-body">
           <div className="review-status">
@@ -417,8 +478,16 @@ export function ReviewPage({ user }: { user: User }) {
               </span>
             </div>;
           })}
-          {preview && <div className="review-preview">
-            <h3>Việc cần nhắc sẽ tạo</h3>
+          {showActiveObligations && <div className="review-preview">
+            <div className="review-preview-head">
+              <h3>Nhắc việc đang chạy</h3>
+              <Link className="review-tasks-link" to="/tasks">Mở Việc cần làm →</Link>
+            </div>
+            {detail.obligations.map((item) => <div className="review-obligation" key={item.id}><span><strong>{item.title}</strong>
+              {item.actions.map((action) => <small key={action.id}>{action.title} — {actionLine(action, action.nextDue ? [action.nextDue] : [])}</small>)}</span></div>)}
+          </div>}
+          {!showActiveObligations && preview && <div className="review-preview">
+            <h3>{detail.confirmed && !detail.pending ? 'Việc cần nhắc sau khi lưu' : 'Việc cần nhắc sẽ tạo'}</h3>
             {preview.length === 0 && <p className="review-muted">Chưa có mốc nào để nhắc. Điền hạn thanh toán, ngày hết hạn hoặc ngày hết bảo hành để DocFlow nhắc bạn.</p>}
             {preview.map((item) => <label className={`review-obligation${disabled.has(item.sourceKey) ? ' off' : ''}`} key={item.sourceKey}>
               <input type="checkbox" checked={!disabled.has(item.sourceKey)} onChange={() => toggle(item.sourceKey)} />
@@ -427,11 +496,6 @@ export function ReviewPage({ user }: { user: User }) {
                 {item.actions.map((action) => <small key={action.kind}>{action.title} — {actionLine(action, action.nextDates)}</small>)}
               </span>
             </label>)}
-          </div>}
-          {!preview && detail.obligations.length > 0 && <div className="review-preview">
-            <h3>Nhắc việc đang có</h3>
-            {detail.obligations.map((item) => <div className="review-obligation" key={item.id}><span><strong>{item.title}</strong>
-              {item.actions.map((action) => <small key={action.id}>{action.title} — {actionLine(action, action.nextDue ? [action.nextDue] : [])}</small>)}</span></div>)}
           </div>}
         </div>
         <div className="review-actions">
@@ -444,10 +508,26 @@ export function ReviewPage({ user }: { user: User }) {
           </div>
         </div>
       </>}
-      {detail && !draft && types.length > 0 && <p className="review-muted">Đang chuẩn bị biểu mẫu…</p>}
-    </form>
+      {detail && !draft && types.length > 0 && <p className="review-muted review-preparing">Đang chuẩn bị biểu mẫu…</p>}
+    </form>}
 
-    {notice && <div className="review-toast" role="status" aria-live="polite"><span aria-hidden="true">✓</span>{notice}</div>}
+    {discardTo && <Modal kicker="CHƯA LƯU THAY ĐỔI" title="Bỏ các thay đổi đang nhập?" onClose={() => setDiscardTo(null)}>
+      <div className="dialog-form">
+        <p className="dialog-note">Bạn đang sửa thông tin của tài liệu này nhưng chưa lưu. Nếu chuyển sang tài liệu khác, nội dung vừa nhập sẽ bị hủy.</p>
+        <div className="summary-dialog-actions dialog-actions">
+          <button type="button" className="button-secondary" onClick={() => setDiscardTo(null)} autoFocus>Tiếp tục sửa</button>
+          <button type="button" className="button-danger" onClick={() => choose(discardTo, true)}>Bỏ thay đổi</button>
+        </div>
+      </div>
+    </Modal>}
+
+    {notice && <div className="toast-stack" role="status" aria-live="polite">
+      <div className="toast-card">
+        <span className="toast-icon" aria-hidden="true">✓</span>
+        <div className="toast-body"><p>{notice}</p></div>
+        <button type="button" className="toast-close" aria-label="Đóng thông báo" onClick={() => setNotice('')}><Icon name="close" size={15} /></button>
+      </div>
+    </div>}
   </section>;
 }
 

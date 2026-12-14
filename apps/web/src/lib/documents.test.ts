@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  canViewOriginal, DOCX_MIME, fileBadgeKind, fileBadgeText, fileTypeLabel, formatBytes, infoLine, isChanging, isProcessing, matchesFilters,
-  MAX_UPLOAD_BYTES, photoView, precheck, problemMessage, splitItems, summaryButtonMeta, summaryEdit, summaryForm, summaryState, titleProblem,
+  canAskDocument, canSummarizeDocument, canViewOriginal, DOCX_MIME, fileBadgeKind, fileBadgeText, fileTypeLabel, formatBytes, infoLine, isChanging,
+  isProblemDocument, isProcessing, matchesFilters, MAX_UPLOAD_BYTES, photoView, precheck, problemMessage, splitItems, summaryButtonMeta, summaryEdit,
+  summaryForm, summaryState, titleProblem,
 } from './documents.ts';
 import type { DocumentFilters, DocumentStatus, DocumentSummary, DocumentTypeFilter, PhotoDetails, SummaryView } from './documents.ts';
 
@@ -218,4 +219,31 @@ test('the page keeps asking while a freshly read document still waits for its ty
   assert.equal(isChanging(doc({ typeCode: 'OTHER', summaryStatus: 'PENDING' })), false);
   assert.equal(isChanging(doc({ typeCode: null, summaryStatus: 'READY' })), false, 'an old document without a type is not polled forever');
   assert.equal(isChanging(doc({ typeCode: null, summaryStatus: 'PENDING', status: 'UNSUPPORTED', problem: 'IMAGE_NO_TEXT' })), false, 'a photo never gets a type');
+});
+
+test('state filters and action guards distinguish unread OCR failures from ordinary photos and ready documents', () => {
+  const ready = doc({ summaryStatus: 'READY' });
+  const pendingReview = doc({ extractionStatus: 'PENDING' });
+  const processing = doc({ status: 'PROCESSING' });
+  const ocrFailed = doc({ status: 'FAILED', problem: 'OCR_UNAVAILABLE', file: file('image/jpeg') });
+  const photo = doc({ status: 'UNSUPPORTED', problem: 'IMAGE_NO_TEXT', file: file('image/jpeg') });
+
+  assert.equal(isProblemDocument(ocrFailed), true);
+  assert.equal(isProblemDocument(photo), false);
+  assert.equal(isProblemDocument(ready), false);
+
+  assert.equal(matchesFilters(pendingReview, { state: 'review' }), true);
+  assert.equal(matchesFilters(ready, { state: 'review' }), false);
+  assert.equal(matchesFilters(processing, { state: 'processing' }), true);
+  assert.equal(matchesFilters(ready, { state: 'processing' }), false);
+  assert.equal(matchesFilters(ocrFailed, { state: 'problem' }), true);
+  assert.equal(matchesFilters(photo, { state: 'problem' }), false);
+
+  assert.equal(canSummarizeDocument(ocrFailed), false);
+  assert.equal(canAskDocument(ocrFailed), false);
+  assert.equal(canAskDocument({ ...ocrFailed, extractionStatus: 'CONFIRMED' }), true);
+  assert.equal(canSummarizeDocument(photo), true);
+  assert.equal(canAskDocument(photo), true);
+  assert.equal(canSummarizeDocument(ready), true);
+  assert.equal(canAskDocument(ready), true);
 });

@@ -106,8 +106,36 @@ function docTypeFilter(docType?: string): Prisma.DocumentWhereInput {
   return { typeCode: docType === UNCLASSIFIED ? null : docType };
 }
 
-function reviewFilter(review?: 'pending'): Prisma.DocumentWhereInput {
-  return review === 'pending' ? { extractedMetadata: { some: { status: 'PENDING' } } } : {};
+export function stateFilter(filters: DocumentFilters): Prisma.DocumentWhereInput {
+  const version = versionFilter(filters);
+  const state = filters.state ?? (filters.review === 'pending' ? 'review' : undefined);
+  if (state === 'review') return { versions: { some: version }, extractedMetadata: { some: { status: 'PENDING' } } };
+  if (state === 'problem') {
+    return {
+      versions: {
+        some: {
+          ...version,
+          parseState: { in: ['FAILED', 'UNSUPPORTED'] },
+          OR: [{ parseErrorCode: null }, { parseErrorCode: { not: 'IMAGE_NO_TEXT' } }],
+        },
+      },
+    };
+  }
+  if (state === 'processing') {
+    return {
+      AND: [
+        { versions: { some: version } },
+        {
+          OR: [
+            { organizeRequestedAt: { not: null } },
+            { versions: { some: { ...version, parseState: { in: ['PENDING', 'PROCESSING'] } } } },
+            { typeCode: null, summaries: { some: { status: 'PENDING' } }, versions: { some: { ...version, parseState: 'SUCCEEDED' } } },
+          ],
+        },
+      ],
+    };
+  }
+  return { versions: { some: version } };
 }
 
 function folderFilter(folder?: string): Prisma.DocumentWhereInput {
@@ -464,7 +492,7 @@ export class DocumentsService {
     const after = cursor ? decodeCursor(cursor, field) : null;
     const rows = await this.prisma.document.findMany({
       where: {
-        userId, deletedAt: null, versions: { some: versionFilter(filters) }, ...folderFilter(filters.folder), ...docTypeFilter(filters.docType), ...reviewFilter(filters.review),
+        userId, deletedAt: null, ...stateFilter(filters), ...folderFilter(filters.folder), ...docTypeFilter(filters.docType),
         ...(after ? afterCursor(field, direction, after) : {}),
       },
       orderBy: [{ [field]: direction }, { id: direction }],

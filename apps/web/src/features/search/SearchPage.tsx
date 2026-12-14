@@ -5,7 +5,9 @@ import { Icon } from '../../components/Brand';
 import type { User } from '../../lib/api';
 import { docTypeLabel, docTypeOptions, documentTypesApi, typeName } from '../../lib/document-types';
 import type { DocumentTypeInfo } from '../../lib/document-types';
-import { TYPE_FILTERS, canViewOriginal, fileBadgeKind, fileBadgeText, infoLine, typeFilterLabels } from '../../lib/documents';
+import {
+  TYPE_FILTERS, canAskDocument, canSummarizeDocument, canViewOriginal, fileBadgeKind, fileBadgeText, infoLine, problemMessage, typeFilterLabels,
+} from '../../lib/documents';
 import type { DocumentSummary, DocumentTypeFilter } from '../../lib/documents';
 import { flattenTree, foldersApi, pathLabel, UNFILED } from '../../lib/folders';
 import type { Folder } from '../../lib/folders';
@@ -16,7 +18,7 @@ import {
 import type { DatePreset, Range, SearchItem, SearchResult, SearchSort, SearchState } from '../../lib/search';
 import { openAskChat } from '../../lib/qa';
 import { FilterMenu } from '../documents/TypeFilterMenu';
-import { openOriginal } from '../documents/original-file';
+import { OriginalPreviewModal } from '../documents/OriginalPreviewModal';
 import { SummaryDialog } from '../documents/SummaryDialog';
 import '../documents/documents.css';
 import './search.css';
@@ -60,7 +62,7 @@ export function SearchPage({ user }: { user: User }) {
   const [more, setMore] = useState(false);
   const [error, setError] = useState('');
   const [summaryOf, setSummaryOf] = useState<DocumentSummary | null>(null);
-  const [opening, setOpening] = useState<string | null>(null);
+  const [previewOf, setPreviewOf] = useState<DocumentSummary | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const ticket = useRef(0);
 
@@ -139,13 +141,6 @@ export function SearchPage({ user }: { user: User }) {
 
   function resetFilters() {
     setParams(paramsFromState(clearFilters(state)), { replace: true });
-  }
-
-  async function view(item: DocumentSummary) {
-    setOpening(item.id);
-    try { await openOriginal(item, 'view'); }
-    catch (failure) { setError(message(failure, 'Chưa mở được bản gốc.')); }
-    finally { setOpening(null); }
   }
 
   const folderRows = flattenTree(folders);
@@ -274,12 +269,14 @@ export function SearchPage({ user }: { user: User }) {
 
     {loading && !result && !error && <div className="search-skeleton" aria-hidden="true"><span /><span /><span /></div>}
     <ol className="search-results">
-      {items.map((item) => <SearchCard key={item.document.id} item={item} query={state.q} fixes={fixes} types={types} folders={folders} opening={opening === item.document.id}
-        onOpen={() => void view(item.document)} onSummary={() => setSummaryOf(item.document)} />)}
+      {items.map((item) => <SearchCard key={item.document.id} item={item} query={state.q} fixes={fixes} types={types} folders={folders}
+        onOpen={() => setPreviewOf(item.document)} onSummary={() => setSummaryOf(item.document)}
+        onFilterFolder={(folderId) => update({ folderId })} />)}
     </ol>
     {result?.nextCursor && <button type="button" className="button-secondary search-load" onClick={() => void loadMore()} disabled={more}>
       {more ? 'Đang tải…' : 'Xem thêm kết quả'}
     </button>}
+    {previewOf && <OriginalPreviewModal key={previewOf.id} document={previewOf} userId={user.id} onSummary={() => setSummaryOf(previewOf)} onClose={() => setPreviewOf(null)} />}
     {summaryOf && <SummaryDialog key={summaryOf.id} document={summaryOf} userId={user.id} onClose={() => setSummaryOf(null)} />}
   </section>;
 }
@@ -290,23 +287,27 @@ interface CardProps {
   fixes: readonly { from: string; to: string }[];
   types: readonly DocumentTypeInfo[];
   folders: readonly Folder[];
-  opening: boolean;
   onOpen: () => void;
   onSummary: () => void;
+  onFilterFolder: (folderId: string) => void;
 }
 
-function SearchCard({ item, query, fixes, types, folders, opening, onOpen, onSummary }: CardProps) {
+function SearchCard({ item, query, fixes, types, folders, onOpen, onSummary, onFilterFolder }: CardProps) {
   const { document, match } = item;
   const folder = document.folderId ? pathLabel([...folders], document.folderId) : '';
   const viewable = canViewOriginal(document);
+  const maySummarize = canSummarizeDocument(document);
+  const mayAsk = canAskDocument(document);
+  const problem = problemMessage(document);
   const page = match ? pageText(match) : null;
   return <li className="search-card">
-    <span className={`document-type type-${fileBadgeKind(document)}`} aria-hidden="true">{fileBadgeText(document)}</span>
+    <button type="button" className={`document-type type-${fileBadgeKind(document)}`} onClick={onOpen} disabled={!viewable} tabIndex={-1}
+      aria-label={`Xem ${document.title}`}>{fileBadgeText(document)}</button>
     <div className="search-card-body">
       <div className="search-card-title">
         {viewable
-          ? <button type="button" className="search-title file-open" onClick={onOpen} disabled={opening} title="Bấm để xem bản gốc">
-            <Marked text={document.title} ranges={item.titleHighlights} />{opening && <em> · đang mở…</em>}
+          ? <button type="button" className="search-title file-open" onClick={onOpen} title="Bấm để xem nhanh bản gốc">
+            <Marked text={document.title} ranges={item.titleHighlights} />
           </button>
           : <strong className="search-title"><Marked text={document.title} ranges={item.titleHighlights} /></strong>}
         {item.matchedBy.length > 0 && <span className={`search-badge${item.matchedBy.includes('keyword') ? '' : ' is-semantic'}`}>{matchLabel(item.matchedBy)}</span>}
@@ -316,15 +317,23 @@ function SearchCard({ item, query, fixes, types, folders, opening, onOpen, onSum
         {document.extractedHeadline && document.extractionStatus === 'CONFIRMED' && <span className="extraction-headline"> · {document.extractedHeadline}</span>}
         {document.extractionStatus === 'PENDING' && <> <Link className="extraction-pill" to={`/review?doc=${document.id}`}>Chờ duyệt</Link></>}
       </p>
-      {folder && <p className="search-folder-path"><Icon name="folder" size={13} />{folder}</p>}
+      {folder && document.folderId && <button type="button" className="document-folder search-folder-chip" onClick={() => onFilterFolder(document.folderId!)}
+        title="Lọc kết quả trong thư mục này"><Icon name="folder" size={13} />{folder}</button>}
+      {problem && <p className="document-problem">{problem}</p>}
       {match && <blockquote className="search-snippet">
         <span className="search-source">{sourceLabels[match.source]}{page ? ` · ${page}` : ''}</span>
         <Marked text={match.snippet} ranges={match.highlights} />
       </blockquote>}
       <div className="search-actions">
-        {viewable && <button type="button" className="button-secondary" onClick={onOpen} disabled={opening}><Icon name="eye" size={15} />Mở bản gốc</button>}
-        <button type="button" className="button-secondary" onClick={onSummary}><Icon name="summary" size={15} />Xem tóm tắt</button>
-        <button type="button" className="button-secondary" onClick={() => openAskChat({ documentId: document.id })}><Icon name="chat" size={15} />Hỏi tài liệu này</button>
+        {viewable && <button type="button" className="button-secondary" onClick={onOpen}><Icon name="eye" size={15} />Xem bản gốc</button>}
+        <button type="button" className="button-secondary" onClick={onSummary} disabled={!maySummarize}
+          title={maySummarize ? undefined : 'Tệp chưa đọc được nội dung chữ để tóm tắt'}>
+          <Icon name="summary" size={15} />Xem tóm tắt
+        </button>
+        <button type="button" className="button-secondary" onClick={() => openAskChat({ documentId: document.id })} disabled={!mayAsk}
+          title={mayAsk ? undefined : 'Tệp chưa đọc được nội dung chữ để hỏi đáp'}>
+          <Icon name="chat" size={15} />Hỏi tài liệu này
+        </button>
         {match?.chunkId
           ? <Link className="button-secondary" to={chunkLink(document.id, match.chunkId, query, fixes)}><Icon name="file" size={15} />Xem đúng đoạn</Link>
           : <Link className="button-secondary" to={`/review?doc=${document.id}`}><Icon name="file" size={15} />Thông tin & nhắc hạn</Link>}

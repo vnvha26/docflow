@@ -3,13 +3,13 @@
 .tasks-tabs, .tasks-range { display: inline-flex; gap: 3px; padding: 3px; border-radius: 10px; background: var(--mist); border: 1px solid var(--line); }
 .tasks-tabs button, .tasks-range button { border: 0; background: transparent; padding: 6px 14px; border-radius: 7px; font-size: 13px; font-weight: 500; color: #2c5a30; }
 .tasks-tabs button.is-active, .tasks-range button.is-active { background: var(--forest); color: var(--lime); font-weight: 600; }
-.tasks-stats { display: flex; gap: 10px; margin: 0; flex-wrap: wrap; }
-.tasks-stats > div { padding: 7px 14px; border-radius: 10px; background: var(--mist); border: 1px solid var(--line); min-width: 92px; }
-.tasks-stats dt { font-size: 11px; color: var(--muted); }
-.tasks-stats dd { margin: 0; font-size: 17px; font-weight: 650; color: var(--forest); }
+.profile-card .tasks-stats { display: flex; align-items: stretch; gap: 10px; margin: 0; flex-wrap: wrap; }
+.tasks-stats > div { display: flex; flex-direction: column; justify-content: center; padding: 8px 15px; border-radius: 10px; background: var(--mist); border: 1px solid var(--line); min-width: 98px; }
+.profile-card .tasks-stats dt { font-size: 11px; color: var(--muted); margin-bottom: 2px; }
+.profile-card .tasks-stats dd { margin: 0; font-size: 17px; line-height: 1.35; font-weight: 650; color: var(--forest); font-variant-numeric: tabular-nums; }
 .tasks-stats > div.is-alert { background: #fdf0ec; border-color: #efc2b6; }
-.tasks-stats > div.is-alert dd { color: var(--berry); }
-.tasks-stats .tasks-stat-money dd { font-size: 14px; line-height: 1.9; }
+.profile-card .tasks-stats > div.is-alert dd { color: var(--berry); }
+.profile-card .tasks-stats .tasks-stat-money dd { font-size: 14.5px; line-height: 1.45; }
 .tasks-hint { display: flex; align-items: center; gap: 8px; margin: 14px 0 0; padding: 9px 12px; border-radius: 10px; background: var(--lime-soft); font-size: 12.5px; color: #3f4d40; }
 .tasks-hint a { color: var(--leaf-dark); font-weight: 600; text-decoration: underline; }
 .tasks-filters { display: flex; align-items: center; gap: 12px; margin-top: 14px; flex-wrap: wrap; }

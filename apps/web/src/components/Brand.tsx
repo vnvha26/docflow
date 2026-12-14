@@ -7,7 +7,7 @@ export function Brand({ inverse = false }: { inverse?: boolean }) {
   </Link>;
 }
 
-export type IconName = 'arrow' | 'eye' | 'eye-off' | 'shield' | 'mail' | 'lock' | 'user' | 'logout' | 'check' | 'chevron' | 'file' | 'upload' | 'download' | 'folder' | 'more' | 'summary' | 'trash' | 'folder-plus' | 'restore' | 'close' | 'search' | 'chat' | 'send' | 'calendar' | 'bell';
+export type IconName = 'arrow' | 'eye' | 'eye-off' | 'shield' | 'mail' | 'lock' | 'user' | 'logout' | 'check' | 'chevron' | 'file' | 'upload' | 'download' | 'folder' | 'more' | 'summary' | 'trash' | 'folder-plus' | 'restore' | 'close' | 'search' | 'chat' | 'send' | 'calendar' | 'bell' | 'expand';
 
 export function Icon({ name, size = 20 }: { name: IconName; size?: number }) {
   const paths = {
@@ -36,6 +36,7 @@ export function Icon({ name, size = 20 }: { name: IconName; size?: number }) {
     send: <><path d="M4 12 20 4l-6 16-3-7z" /><path d="m11 13 9-9" /></>,
     calendar: <><rect x="4" y="5" width="16" height="15" rx="3" /><path d="M4 10h16M9 3v4m6-4v4M8.5 14l2 2 4-4" /></>,
     bell: <><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z" /><path d="M10 20a2 2 0 0 0 4 0" /></>,
+    expand: <><path d="M15 4h5v5M20 4l-6 6M9 20H4v-5M4 20l6-6" /></>,
   };
   return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>;
 }

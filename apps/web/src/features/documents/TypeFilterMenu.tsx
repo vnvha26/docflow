@@ -1,13 +1,13 @@
 import { useEffect, useRef } from 'react';
 import { Icon } from '../../components/Brand';
-import { TYPE_FILTERS, typeFilterLabels } from '../../lib/documents';
-import type { DocumentTypeFilter } from '../../lib/documents';
+import { STATE_FILTERS, TYPE_FILTERS, stateFilterLabels, typeFilterLabels } from '../../lib/documents';
+import type { DocumentStateFilter, DocumentTypeFilter } from '../../lib/documents';
 
 interface Option<T extends string> { value: T; label: string }
 
 interface FilterMenuProps<T extends string> {
   name: string;
-  icon: 'file' | 'folder';
+  icon: 'file' | 'folder' | 'check';
   value: T | undefined;
   options: readonly Option<T>[];
   currentLabel: string;
@@ -48,7 +48,12 @@ export function FilterMenu<T extends string>({ name, icon, value, options, curre
 }
 
 const FILE_OPTIONS = TYPE_FILTERS.map((type) => ({ value: type, label: typeFilterLabels[type] }));
+const STATE_OPTIONS = STATE_FILTERS.map((state) => ({ value: state, label: stateFilterLabels[state] }));
 
 export function TypeFilterMenu({ value, onChange }: { value: DocumentTypeFilter | undefined; onChange: (next: DocumentTypeFilter | undefined) => void }) {
   return <FilterMenu name="Định dạng" icon="file" value={value} options={FILE_OPTIONS} currentLabel={value ? typeFilterLabels[value] : 'Tất cả'} onChange={onChange} />;
+}
+
+export function StateFilterMenu({ value, onChange }: { value: DocumentStateFilter | undefined; onChange: (next: DocumentStateFilter | undefined) => void }) {
+  return <FilterMenu name="Trạng thái" icon="check" value={value} options={STATE_OPTIONS} currentLabel={value ? stateFilterLabels[value] : 'Tất cả'} onChange={onChange} />;
 }

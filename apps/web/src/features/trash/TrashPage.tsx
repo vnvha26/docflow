@@ -3,6 +3,8 @@ import { Link } from 'react-router-dom';
 import { Icon } from '../../components/Brand';
 import { ApiError, StaleSessionError } from '../../lib/api';
 import type { User } from '../../lib/api';
+import { announceReviewChange } from '../../lib/review';
+import { announceTasksChange } from '../../lib/tasks';
 import { contentsLabel, entryTitle, kindLabels, locationLabel, remainingLabel, restoreMessage, TRASH_DAYS, trashApi } from '../../lib/trash';
 import type { TrashEntry } from '../../lib/trash';
 import { ConfirmDialog } from '../documents/FolderDialogs';
@@ -55,6 +57,8 @@ export function TrashPage({ user }: { user: User }) {
     try {
       const result = await trashApi.restore(entry.id, user.id);
       setNotice(restoreMessage(result));
+      announceReviewChange();
+      announceTasksChange();
       load();
     } catch (failure) {
       if (failure instanceof StaleSessionError) return;
@@ -71,6 +75,8 @@ export function TrashPage({ user }: { user: User }) {
       if (!(failure instanceof ApiError && failure.status === 404)) throw failure;
     }
     setNotice(`Đã xóa vĩnh viễn “${entry.name}”.`);
+    announceReviewChange();
+    announceTasksChange();
     load();
   }
 
@@ -78,6 +84,8 @@ export function TrashPage({ user }: { user: User }) {
     setError(''); setNotice('');
     await trashApi.empty(user.id);
     setNotice('Đã dọn sạch thùng rác.');
+    announceReviewChange();
+    announceTasksChange();
     load();
   }
 

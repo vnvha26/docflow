@@ -246,6 +246,14 @@ button.folder-toggle:hover { background: var(--sage); color: var(--forest); }
 .organize-recent li .text-button { grid-column: 2; grid-row: 1 / span 2; align-self: center; font-size: 12px; }
 
 .summary-dialog { width: min(860px, calc(100vw - 32px)); max-height: min(88vh, 920px); overflow: auto; border: 1px solid var(--line); border-top: 4px solid var(--leaf); border-radius: 18px; padding: 0; background: #ffffff; color: var(--forest); box-shadow: 0 28px 70px #17411b33; }
+.summary-dialog.original-dialog { width: min(1120px, calc(100vw - 28px)); height: min(88svh, 880px); max-height: min(88svh, 880px); overflow: hidden; }
+.original-dialog-body { display: flex; flex-direction: column; height: 100%; padding: 0 22px 18px; gap: 10px; }
+.original-dialog-head { flex-wrap: wrap; padding: 16px 0 12px; }
+.original-dialog-tools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.original-dialog-tools .button-secondary { padding: 7px 11px; font-size: 12.5px; }
+.original-dialog-tools .button-secondary:disabled { opacity: .45; cursor: not-allowed; }
+.original-dialog-error { margin: 0; }
+.original-dialog-stage { flex: 1; min-height: 0; display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: #eef1ea; }
 .summary-dialog[open] { animation: dialog-in .16s ease-out; }
 .summary-dialog::backdrop { background: #17411b59; backdrop-filter: blur(2px); }
 .summary-dialog-body { display: grid; gap: 16px; padding: 0 28px 22px; }
