@@ -5,6 +5,7 @@ export interface PublicUser {
   email: string;
   displayName: string | null;
   timezone: string;
+  notificationDetail: 'MINIMAL' | 'DETAILED';
 }
 
 export const PUBLIC_USER_SELECT = {
@@ -12,6 +13,7 @@ export const PUBLIC_USER_SELECT = {
   email: true,
   displayName: true,
   timezone: true,
+  notificationDetail: true,
 } as const;
 
 export interface AccessClaims {

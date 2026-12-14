@@ -12,8 +12,9 @@ const accountSchema = {
   properties: {
     id: { type: 'string', format: 'uuid' }, email: { type: 'string', format: 'email' },
     displayName: { type: 'string', nullable: true }, timezone: { type: 'string', example: 'Asia/Ho_Chi_Minh' },
+    notificationDetail: { type: 'string', enum: ['MINIMAL', 'DETAILED'] },
   },
-  required: ['id', 'email', 'displayName', 'timezone'],
+  required: ['id', 'email', 'displayName', 'timezone', 'notificationDetail'],
 };
 
 @ApiTags('Account')
@@ -32,7 +33,7 @@ export class AccountController {
   }
 
   @Patch()
-  @ApiOperation({ summary: 'Cập nhật tên hiển thị và/hoặc múi giờ (A6).' })
+  @ApiOperation({ summary: 'Cập nhật tên hiển thị, múi giờ (tính lại lịch nhắc) và mức chi tiết tin nhắc (A6, E1).' })
   @ApiOkResponse({ schema: accountSchema })
   @ApiBadRequestResponse({ description: 'Dữ liệu không hợp lệ hoặc không có trường nào để cập nhật.' })
   update(@Req() request: AuthRequest, @Body() body: UpdateAccountDto): Promise<PublicUser> {

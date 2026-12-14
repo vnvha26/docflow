@@ -13,9 +13,10 @@ import { SearchApiModule } from './search/search-api.module';
 import { QaApiModule } from './qa/qa-api.module';
 import { OrganizeApiModule } from './organize/organize-api.module';
 import { TrashModule } from './trash/trash.module';
+import { RemindersModule } from './reminders/reminders.module';
 
 @Module({
-  imports: [SettingsModule, DatabaseModule, JobsModule, AuthModule, AccountModule, DocumentsModule, FoldersModule, TrashModule, OrganizeApiModule, DocumentTypesApiModule, ReviewApiModule, SearchApiModule, QaApiModule],
+  imports: [SettingsModule, DatabaseModule, JobsModule, AuthModule, AccountModule, DocumentsModule, FoldersModule, TrashModule, OrganizeApiModule, DocumentTypesApiModule, ReviewApiModule, SearchApiModule, QaApiModule, RemindersModule],
   controllers: [HealthController],
 })
 export class AppModule {}

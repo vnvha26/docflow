@@ -3,6 +3,7 @@ export interface User {
   email: string;
   displayName: string | null;
   timezone: string;
+  notificationDetail?: 'MINIMAL' | 'DETAILED';
 }
 
 interface SessionResponse {

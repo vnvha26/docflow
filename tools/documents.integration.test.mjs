@@ -2450,6 +2450,148 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
     assert.equal(await db.conversation.count({ where: { userId: stranger.id } }), 0);
   });
 
+  test('E1/E4/E5 tasks: confirmed obligations show up as tasks; complete, reopen, skip, snooze and edits are revision-guarded, per user, trash-aware; time zone and the 90-day window move reminders', async () => {
+    const owner = await createUser('tasks');
+    const stranger = users.a;
+    const schedule = await compiled('obligations/schedule.js');
+    const zone = 'Asia/Ho_Chi_Minh';
+    const today = schedule.todayIn(zone, new Date());
+    const day = (offset) => schedule.addDays(today, offset);
+    const pendingOf = (documentId) => db.extractedMetadata.findFirst({ where: { documentId, status: 'PENDING' } });
+    const api = (path, method = 'GET', body, token = owner.token) => request(path, { method, body, token });
+
+    const bill = (await upload(owner, { name: 'hoa-don-tasks.txt', data: text(`HÓA ĐƠN TIỀN ĐIỆN CT tháng 11/2026.\nTổng tiền thanh toán: 734.500 VNĐ.\nHạn thanh toán: 15/11/2026. ${randomUUID()}\n`) })).body.document;
+    const lease = (await upload(owner, { name: 'hop-dong-tasks.txt', data: text(`HỢP ĐỒNG THUÊ NHÀ C5 (việc cần làm). Bên cho thuê: Bà Lan. Giá thuê: 8.000.000 đồng/tháng, trả ngày 5 hằng tháng.\nThời hạn từ 15/01/2026 đến 14/01/2028, báo trước 30 ngày. ${randomUUID()}\n`) })).body.document;
+    await eventually(async () => Boolean(await pendingOf(bill.id)) && Boolean(await pendingOf(lease.id)), 'both documents should wait for review', 30_000);
+    const billPending = await pendingOf(bill.id);
+    const leasePending = await pendingOf(lease.id);
+    const confirm = (document, metadata, typeCode, fields) => api(`/api/documents/${document.id}/extraction/confirm`, 'POST', { metadataId: metadata.id, expectedRevision: metadata.revision.toString(), typeCode, fields });
+    assert.equal((await confirm(bill, billPending, 'UTILITY_BILL', { ...billPending.fields, dueDate: day(3), totalAmount: 734500, paymentStatus: 'UNPAID' })).status, 200);
+    assert.equal((await confirm(lease, leasePending, 'RENTAL_CONTRACT', {
+      landlordName: 'Bà Lan', startDate: '2026-01-15', endDate: '2028-01-14', monthlyRent: 8000000, paymentDayOfMonth: 5, noticePeriodDays: 30,
+    })).status, 200);
+
+    const listed = await api(`/api/events?from=${today}&to=${day(90)}&limit=100`);
+    assert.equal(listed.status, 200);
+    assert.equal(listed.headers.get('cache-control'), 'no-store');
+    assertPrivate(listed.body);
+    const billTask = listed.body.items.find((item) => item.obligation.documentId === bill.id);
+    assert.deepEqual([billTask.dueDate, billTask.status, billTask.action.kind, billTask.action.amount, billTask.action.currency, billTask.obligation.docType, billTask.obligation.documentTitle],
+      [day(3), 'UPCOMING', 'PAYMENT', 734500, 'VND', 'UTILITY_BILL', bill.title]);
+    const rentTasks = listed.body.items.filter((item) => item.obligation.documentId === lease.id && item.action.kind === 'PAYMENT');
+    assert.ok(rentTasks.length >= 2 && rentTasks.every((item) => item.dueDate.endsWith('-05') && item.action.recurrence === 'FREQ=MONTHLY;INTERVAL=1;BYMONTHDAY=5'));
+    assert.deepEqual(listed.body.items.map((item) => item.dueDate), [...listed.body.items.map((item) => item.dueDate)].sort(), 'sorted by due date');
+    assert.equal(listed.body.summary.hasChannel, false);
+    assert.ok(listed.body.summary.dueThisWeek >= 1);
+    assert.ok(listed.body.summary.totalsByCurrency.some((row) => row.currency === 'VND' && row.amount >= 734500));
+    const count = (await api('/api/events/count')).body;
+    assert.deepEqual(count, { overdue: listed.body.summary.overdue, dueThisWeek: listed.body.summary.dueThisWeek });
+
+    const firstPage = await api(`/api/events?from=${today}&to=${day(90)}&limit=1`);
+    const secondPage = await api(`/api/events?from=${today}&to=${day(90)}&limit=1&cursor=${firstPage.body.nextCursor}`);
+    assert.notEqual(firstPage.body.items[0].id, secondPage.body.items[0].id, 'cursor pages do not repeat');
+    assert.equal((await api('/api/events?status=CANCELLED')).status, 400);
+    assert.ok((await api('/api/events?limit=100')).body.items.length > listed.body.items.length, 'without dates later deadlines (renewal, expiry) are listed too');
+    assert.deepEqual((await api('/api/events?kind=EXPIRY')).body.items.map((item) => item.action.kind), ['EXPIRY']);
+
+    assert.deepEqual((await api('/api/events', 'GET', undefined, stranger.token)).body.items.filter((item) => [bill.id, lease.id].includes(item.obligation.documentId)), []);
+    for (const [path, method, body] of [
+      [`/api/events/${billTask.id}/complete`, 'POST', { expectedRevision: billTask.revision }],
+      [`/api/events/${billTask.id}/reopen`, 'POST', { expectedRevision: billTask.revision }],
+      [`/api/events/${billTask.id}/skip`, 'POST', { expectedRevision: billTask.revision }],
+      [`/api/events/${billTask.id}/snooze`, 'POST', { expectedRevision: billTask.revision, preset: '1h' }],
+      [`/api/actions/${billTask.action.id}`, 'PATCH', { expectedRevision: billTask.action.revision, title: 'x' }],
+    ]) assert.equal((await api(path, method, body, stranger.token)).status, 404, `${method} ${path} for another user`);
+    assert.equal((await api(`/api/events/${billTask.id}/complete`, 'POST', { expectedRevision: billTask.revision }, null)).status, 401);
+
+    const raced = await Promise.all([1, 2].map(() => api(`/api/events/${billTask.id}/skip`, 'POST', { expectedRevision: billTask.revision })));
+    assert.deepEqual(raced.map((response) => [response.status, response.body.status]), [[200, 'SKIPPED'], [200, 'SKIPPED']], 'skipping twice is idempotent');
+    const skipped = raced[0].body;
+    assert.equal((await api(`/api/events/${billTask.id}/complete`, 'POST', { expectedRevision: billTask.revision })).status, 409, 'a stale revision is refused');
+    const reopened = await api(`/api/events/${billTask.id}/reopen`, 'POST', { expectedRevision: skipped.revision });
+    assert.deepEqual([reopened.status, reopened.body.status], [200, 'UPCOMING']);
+    const done = await api(`/api/events/${billTask.id}/complete`, 'POST', { expectedRevision: reopened.body.revision });
+    assert.deepEqual([done.status, done.body.status, Boolean(done.body.completedAt)], [200, 'DONE', true]);
+    assert.ok(!(await api(`/api/events?from=${today}&to=${day(90)}&limit=100`)).body.items.some((item) => item.id === billTask.id), 'a done task leaves the upcoming list');
+    const history = (await api('/api/events?status=DONE,SKIPPED&limit=100')).body.items;
+    assert.ok(history.some((item) => item.id === billTask.id && item.status === 'DONE'));
+    const undone = await api(`/api/events/${billTask.id}/reopen`, 'POST', { expectedRevision: done.body.revision });
+    assert.deepEqual([undone.body.status, undone.body.completedAt], ['UPCOMING', null]);
+
+    const noChannel = await api(`/api/events/${billTask.id}/snooze`, 'POST', { expectedRevision: undone.body.revision, preset: '1h' });
+    assert.equal(noChannel.status, 409, 'snooze needs a reminder channel');
+    const tooFar = await api(`/api/events/${billTask.id}/snooze`, 'POST', { expectedRevision: undone.body.revision, until: new Date(Date.now() + 100 * 86_400_000).toISOString() });
+    assert.deepEqual([tooFar.status, Boolean(tooFar.body.fieldErrors?.until)], [400, true]);
+    const chat = String(100000000 + Math.floor(Math.random() * 800000000));
+    const channel = await db.integration.create({ data: { userId: owner.id, kind: 'TELEGRAM', target: chat, enabled: true, verifiedAt: new Date() } });
+    const snoozed = await api(`/api/events/${billTask.id}/snooze`, 'POST', { expectedRevision: undone.body.revision, preset: '1h' });
+    assert.equal(snoozed.status, 200);
+    const target = new Date(snoozed.body.snoozedUntil).getTime();
+    assert.ok(Math.abs(target - (Date.now() + 3_600_000)) < 60_000);
+    assert.equal(snoozed.body.nextReminderAt, snoozed.body.snoozedUntil);
+    const created = await db.reminder.findMany({ where: { eventId: billTask.id, integrationId: channel.id } });
+    assert.deepEqual(created.map((row) => [row.leadMinutes, row.status, row.snoozedUntil?.getTime()]), [[0, 'PENDING', target]], 'the channel gets a reminder at the snooze time');
+    await db.reminder.update({ where: { id: created[0].id }, data: { status: 'SENT', sentAt: new Date(), snoozedUntil: null } });
+    const later = await api(`/api/events/${billTask.id}/snooze`, 'POST', { expectedRevision: snoozed.body.revision, preset: 'tomorrow' });
+    assert.equal(later.status, 200);
+    const resent = await db.reminder.findUniqueOrThrow({ where: { id: created[0].id } });
+    assert.deepEqual([resent.status, resent.deliveryGeneration, resent.sentAt], ['PENDING', 2, null], 'snoozing after sending re-opens the reminder as a new delivery');
+    assert.equal(resent.snoozedUntil.toISOString(), schedule.zonedTime(day(1), 9, 0, zone).toISOString());
+
+    const rentAction = rentTasks[0].action;
+    const badEdit = await api(`/api/actions/${rentAction.id}`, 'PATCH', { expectedRevision: rentAction.revision, leadMinutes: [0, 0], anchorTime: '25:00' });
+    assert.deepEqual([badEdit.status, Object.keys(badEdit.body.fieldErrors).sort()], [400, ['anchorTime', 'leadMinutes']]);
+    const money = await api(`/api/actions/${rentAction.id}`, 'PATCH', { expectedRevision: rentAction.revision, currency: null });
+    assert.deepEqual([money.status, Boolean(money.body.fieldErrors?.currency)], [400, true]);
+    const edited = await api(`/api/actions/${rentAction.id}`, 'PATCH', { expectedRevision: rentAction.revision, leadMinutes: [0, 1440], anchorTime: '20:30', title: 'Chuyển tiền nhà cho Bà Lan' });
+    assert.equal(edited.status, 200);
+    assert.deepEqual([edited.body.leadMinutes, edited.body.anchorTime, edited.body.title], [[1440, 0], '20:30', 'Chuyển tiền nhà cho Bà Lan']);
+    assert.equal((await api(`/api/actions/${rentAction.id}`, 'PATCH', { expectedRevision: rentAction.revision, title: 'cũ' })).status, 409);
+    const rentEvents = await db.event.findMany({ where: { actionId: rentAction.id, status: 'UPCOMING' }, include: { reminders: { where: { status: 'PENDING' } } }, orderBy: { occurrenceKey: 'asc' } });
+    const future = rentEvents.find((event) => event.occurrenceKey > day(2));
+    const expectedTimes = [1440, 0].map((lead) => schedule.reminderAt(future.occurrenceKey, lead, zone, 20, 30).toISOString());
+    assert.deepEqual(future.reminders.map((row) => row.scheduledAt.toISOString()).sort(), [...expectedTimes].sort(), 'reminders follow the new leads and the 20:30 reminder time');
+
+    const paused = await api(`/api/actions/${rentAction.id}`, 'PATCH', { expectedRevision: edited.body.revision, status: 'PAUSED' });
+    assert.equal(paused.body.status, 'PAUSED');
+    assert.ok((await api('/api/events?limit=100')).body.items.some((item) => item.action.id === rentAction.id && item.action.status === 'PAUSED'), 'paused tasks stay visible');
+    const resumed = await api(`/api/actions/${rentAction.id}`, 'PATCH', { expectedRevision: paused.body.revision, status: 'ACTIVE', kind: 'CANCELLATION' });
+    assert.deepEqual([resumed.body.status, resumed.body.kind], ['ACTIVE', 'CANCELLATION']);
+
+    const moved = await api('/api/account', 'PATCH', { timezone: 'Europe/Paris' });
+    assert.deepEqual([moved.status, moved.body.timezone, moved.body.notificationDetail], [200, 'Europe/Paris', 'MINIMAL']);
+    const paris = await db.reminder.findFirstOrThrow({ where: { eventId: future.id, integrationId: channel.id, leadMinutes: 0, status: 'PENDING' } });
+    assert.equal(paris.scheduledAt.toISOString(), schedule.reminderAt(future.occurrenceKey, 0, 'Europe/Paris', 20, 30).toISOString(), 'the same 20:30 now in Paris');
+    assert.equal((await db.action.findUniqueOrThrow({ where: { id: rentAction.id } })).timezone, 'Europe/Paris');
+    assert.equal((await api('/api/account', 'PATCH', { timezone: zone, notificationDetail: 'DETAILED' })).body.notificationDetail, 'DETAILED');
+    assert.equal((await api('/api/account', 'PATCH', { notificationDetail: 'LOUD' })).status, 400);
+
+    const horizon = (await db.action.findUniqueOrThrow({ where: { id: rentAction.id } })).materializedUntil.toISOString().slice(0, 10);
+    assert.equal(horizon, day(90));
+    const cut = day(35);
+    await db.event.deleteMany({ where: { actionId: rentAction.id, occurrenceKey: { gt: cut } } });
+    await db.action.update({ where: { id: rentAction.id }, data: { materializedUntil: new Date(`${cut}T00:00:00Z`) } });
+    const { MaintenanceService } = await compiled('retention/maintenance.service.js');
+    const maintenance = Object.assign(Object.create(MaintenanceService.prototype), { prisma: db, config: { ocr: {} }, logger: { warn() {}, log() {} } });
+    await maintenance.materializeActions(500);
+    const refilled = await db.event.findMany({ where: { actionId: rentAction.id, occurrenceKey: { gt: cut } }, orderBy: { occurrenceKey: 'asc' } });
+    const wanted = schedule.occurrences({ recurrence: 'FREQ=MONTHLY;INTERVAL=1;BYMONTHDAY=5', anchorDate: '2026-01-15', untilDate: '2028-01-14' }, today, day(90)).filter((date) => date > cut);
+    assert.deepEqual(refilled.map((event) => event.occurrenceKey), wanted, 'maintenance rolls the 90-day window forward');
+    assert.equal((await db.action.findUniqueOrThrow({ where: { id: rentAction.id } })).materializedUntil.toISOString().slice(0, 10), day(90));
+
+    assert.equal((await api(`/api/documents/${bill.id}`, 'DELETE')).status, 204);
+    assert.ok(!(await api('/api/events?limit=100')).body.items.some((item) => item.obligation.documentId === bill.id), 'a trashed document hides its tasks');
+    assert.equal((await api(`/api/events/${billTask.id}/complete`, 'POST', { expectedRevision: later.body.revision })).status, 404);
+    assert.ok(!(await api('/api/obligations')).body.items.some((item) => item.documentId === bill.id));
+    const item = (await api('/api/trash')).body.items.find((entry) => entry.documentId === bill.id);
+    assert.equal((await api(`/api/trash/${item.id}/restore`, 'POST')).status, 200);
+    assert.ok((await api('/api/events?limit=100')).body.items.some((entry) => entry.id === billTask.id), 'restoring brings the tasks back');
+    const obligations = (await api(`/api/obligations?documentId=${lease.id}`)).body.items;
+    assert.deepEqual(obligations.map((row) => row.documentId), [lease.id, lease.id]);
+    assert.ok(obligations.flatMap((row) => row.actions).some((action) => action.id === rentAction.id && action.nextDueDate));
+    assertPrivate(obligations);
+  });
+
   test('listing is per user, newest first, with cursor pagination', async () => {
     const ids = [];
     for (let index = 0; index < 3; index++) {

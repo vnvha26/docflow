@@ -19,7 +19,7 @@ before(async () => {
   db = new PGlite({ extensions: { vector, pg_trgm } });
   const dirs = (await readdir(MIGRATIONS, { withFileTypes: true }))
     .filter((d) => d.isDirectory()).map((d) => d.name).sort();
-  assert.equal(dirs.length, 23);
+  assert.equal(dirs.length, 24);
   for (const dir of dirs) await db.exec(await readFile(new URL(`${dir}/migration.sql`, MIGRATIONS), 'utf8'));
   await db.exec(`INSERT INTO "DocumentType" ("code","name","pathTemplate","fieldSchema")
                  VALUES ('RENTAL_CONTRACT','Hợp đồng thuê nhà','Hợp đồng/Thuê nhà/{year}','{"type":"object"}')`);
@@ -66,7 +66,7 @@ async function seedUser(tag) {
   u.action = await id(`INSERT INTO "Action" ("userId","obligationId","kind","title","amount","currency","recurrence","anchorDate","timezone")
                        VALUES ($1,$2,'PAYMENT','Trả tiền thuê',8000000,'VND','FREQ=MONTHLY;BYMONTHDAY=5','2026-11-05','Asia/Ho_Chi_Minh')`, [u.user, u.obligation]);
   u.event = await id(`INSERT INTO "Event" ("userId","actionId","occurrenceKey","dueDate") VALUES ($1,$2,'2026-11-05','2026-11-05')`, [u.user, u.action]);
-  u.integration = await id(`INSERT INTO "Integration" ("userId","kind","target","enabled","verifiedAt") VALUES ($1,'TELEGRAM','123456789',true,now())`, [u.user]);
+  u.integration = await id(`INSERT INTO "Integration" ("userId","kind","target","enabled","verifiedAt") VALUES ($1,'TELEGRAM',$2,true,now())`, [u.user, tag === 'a' ? '123456789' : '987654321']);
   u.reminder = await id(`INSERT INTO "Reminder" ("userId","eventId","integrationId","leadMinutes","scheduledAt") VALUES ($1,$2,$3,10080,'2026-10-29T02:00:00Z')`, [u.user, u.event, u.integration]);
   u.notification = await id(`INSERT INTO "Notification" ("userId","reminderId","deliveryGeneration","idempotencyKey") VALUES ($1,$2,1,$3)`, [u.user, u.reminder, `${tag}:reminder:1`]);
   u.collection = await id(`INSERT INTO "Collection" ("userId","name","nameKey") VALUES ($1,'Căn nhà số 12','căn nhà số 12')`, [u.user]);
@@ -718,6 +718,49 @@ test('reminders: bounded lead and counters, a lease has owner and expiry togethe
   await db.query(insert, row({ owner: 'worker-1', until: new Date() }));
   await db.query(insert, row({ lead: 0, status: 'SENT', sentAt: new Date() }));
   const { count } = await one(`SELECT count(*)::int AS count FROM pg_indexes WHERE indexname = 'Reminder_due_idx'`);
+  assert.equal(count, 1);
+});
+
+test('integrations: Telegram targets are private chat ids, enabled needs verified, codes are hashes, one verified owner per chat', async () => {
+  const a = await seedUser('a');
+  const b = await seedUser('b');
+  const set = (patch, where = a.integration) => {
+    const keys = Object.keys(patch);
+    return [`UPDATE "Integration" SET ${keys.map((key, index) => `"${key}" = $${index + 2}`).join(', ')} WHERE "id" = $1`, [where, ...keys.map((key) => patch[key])]];
+  };
+  await rejects(...set({ target: '-1001234567' }), 'Integration_target_check');
+  await rejects(...set({ target: 'abc' }), 'Integration_target_check');
+  await rejects(...set({ target: '1'.repeat(33) }), 'Integration_target_check');
+  await rejects(...set({ target: null }), 'Integration_verified_check');
+  await rejects(...set({ verifiedAt: null }), 'Integration_verified_check');
+  await rejects(...set({ verificationCodeHash: hex('a') }), 'Integration_code_check');
+  await rejects(...set({ verificationCodeHash: 'X'.repeat(64), verificationExpiresAt: new Date() }), 'Integration_code_check');
+  await rejects(...set({ verificationExpiresAt: new Date() }), 'Integration_code_check');
+  await db.query(...set({ verificationCodeHash: hex('a'), verificationExpiresAt: new Date() }));
+  await rejects(...set({ target: '123456789' }, b.integration), 'Integration_verified_target_key');
+  await db.query(...set({ enabled: false, verifiedAt: null, target: '123456789' }, b.integration));
+  await db.query(...set({ enabled: false, verifiedAt: null, target: null }));
+  await db.query(...set({ target: '123456789', verifiedAt: new Date(), enabled: true }, b.integration));
+  const email = `INSERT INTO "Integration" ("userId","kind","target") VALUES ($1,'EMAIL',$2)`;
+  await rejects(email, [a.user, 'A@Example.com'], 'Integration_target_check');
+  await rejects(email, [a.user, '@example.com'], 'Integration_target_check');
+  await db.query(email, [a.user, 'a@example.com']);
+});
+
+test('notifications: non-negative attempts, generation from 1, SENT carries sentAt; snoozed reminders have a due index', async () => {
+  const a = await seedUser('a');
+  const insert = `INSERT INTO "Notification" ("userId","reminderId","deliveryGeneration","idempotencyKey","status","attempts","sentAt") VALUES ($1,$2,$3,$4,$5,$6,$7)`;
+  const row = (patch = {}) => {
+    const value = { generation: 2, key: 'a:reminder:2', status: 'PENDING', attempts: 0, sentAt: null, ...patch };
+    return [a.user, a.reminder, value.generation, value.key, value.status, value.attempts, value.sentAt];
+  };
+  await rejects(insert, row({ attempts: -1 }), 'Notification_counters_check');
+  await rejects(insert, row({ generation: 0 }), 'Notification_counters_check');
+  await rejects(insert, row({ status: 'SENT' }), 'Notification_sent_check');
+  await rejects(insert, row({ sentAt: new Date() }), 'Notification_sent_check');
+  await db.query(insert, row({ status: 'SENT', attempts: 1, sentAt: new Date() }));
+  await db.query(insert, row({ generation: 3, key: 'a:reminder:3', status: 'UNKNOWN', attempts: 1 }));
+  const { count } = await one(`SELECT count(*)::int AS count FROM pg_indexes WHERE indexname = 'Reminder_effective_due_idx'`);
   assert.equal(count, 1);
 });
 
