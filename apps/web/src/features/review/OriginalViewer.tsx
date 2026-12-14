@@ -10,6 +10,7 @@ interface Props {
   documentId: string;
   title: string;
   mimeType: string;
+  page?: number | null;
   hidden?: boolean;
   onOpenNewTab?: () => void;
   onSwitchToText: () => void;
@@ -43,7 +44,7 @@ function newNonce(): string {
 
 const errorMessage = (failure: unknown) => (failure instanceof Error && failure.message ? failure.message : 'Chưa tải được bản gốc.');
 
-export function OriginalViewer({ userId, documentId, title, mimeType, hidden = false, onOpenNewTab, onSwitchToText }: Props) {
+export function OriginalViewer({ userId, documentId, title, mimeType, page = null, hidden = false, onOpenNewTab, onSwitchToText }: Props) {
   const [state, setState] = useState<ViewState>({ status: 'loading' });
   const [reloadTick, setReloadTick] = useState(0);
   const [zoom, setZoom] = useState<number | null>(null);
@@ -168,7 +169,8 @@ export function OriginalViewer({ userId, documentId, title, mimeType, hidden = f
       </div>
     </div>}
 
-    {state.status === 'pdf' && <iframe className="review-original-frame" src={state.url} title={title} />}
+    {state.status === 'pdf' && <iframe key={page ? `${state.url}#${page}` : state.url} className="review-original-frame"
+      src={page && page > 1 ? `${state.url}#page=${page}` : state.url} title={title} />}
 
     {state.status === 'docx-layout' && <iframe ref={docxFrame} className="review-original-frame" sandbox="allow-scripts"
       referrerPolicy="no-referrer" srcDoc={state.srcDoc} title={title} />}

@@ -28,6 +28,9 @@ export interface DocumentSummary {
 export const DOCUMENT_TYPE_FILTERS = ['pdf', 'docx', 'txt', 'md', 'image'] as const;
 export type DocumentTypeFilter = (typeof DOCUMENT_TYPE_FILTERS)[number];
 
+export const DOCUMENT_STATE_FILTERS = ['review', 'processing', 'problem'] as const;
+export type DocumentStateFilter = (typeof DOCUMENT_STATE_FILTERS)[number];
+
 export const UNFILED = 'none';
 export const DOCUMENT_SORTS = ['created', 'updated', 'name', 'name-desc'] as const;
 export type DocumentSort = (typeof DOCUMENT_SORTS)[number];
@@ -37,6 +40,7 @@ export const UNCLASSIFIED = 'UNCLASSIFIED';
 export interface DocumentFilters {
   type?: DocumentTypeFilter;
   docType?: string;
+  state?: DocumentStateFilter;
   review?: 'pending';
   folder?: string;
   sort?: DocumentSort;

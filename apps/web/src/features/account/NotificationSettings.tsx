@@ -119,7 +119,7 @@ export function NotificationSettings({ user }: { user: User }) {
       </div>
     </div>}
     <div className="profile-bottom"><p role="status">{message && <><Icon name="check" size={16} /><span>{message}</span></>}</p></div>
-    {confirming && <ConfirmDialog kicker="NGẮT LIÊN KẾT" title="Ngắt liên kết Telegram?" label="Ngắt liên kết"
+    {confirming && <ConfirmDialog kicker="NGẮT LIÊN KẾT" title="Ngắt liên kết Telegram?" label="Ngắt liên kết" busyLabel="Đang ngắt liên kết…" cancelLabel="Hủy"
       onSubmit={async () => {
         const next = await integrationsApi.unlink(user.id);
         if (!alive.current) return;

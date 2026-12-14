@@ -51,6 +51,7 @@ export function ChatWidget({ user }: { user: User }) {
     if (!open) return;
     function onKey(event: KeyboardEvent) {
       if (event.key !== 'Escape') return;
+      if (window.document.querySelector('dialog[open]')) return;
       const target = event.target as HTMLElement | null;
       if (target?.closest('.ask-rename')) return;
       setOpen(false);

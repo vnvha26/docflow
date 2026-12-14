@@ -171,10 +171,22 @@ export const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordproc
 export const isProcessing = (document: Pick<DocumentSummary, 'status'>) => document.status === 'PENDING' || document.status === 'PROCESSING';
 
 export type DocumentTypeFilter = 'pdf' | 'docx' | 'txt' | 'md' | 'image';
+export type DocumentStateFilter = 'review' | 'processing' | 'problem';
 export type DocumentSort = 'created' | 'updated' | 'name' | 'name-desc';
-export interface DocumentFilters { type?: DocumentTypeFilter; docType?: string; folder?: string; sort?: DocumentSort }
+export interface DocumentFilters {
+  type?: DocumentTypeFilter;
+  docType?: string;
+  state?: DocumentStateFilter;
+  folder?: string;
+  sort?: DocumentSort;
+  limit?: number;
+}
 export const sortLabels: Record<DocumentSort, string> = {
   created: 'Mới tải lên trước', updated: 'Mới cập nhật trước', name: 'Tên A → Z', 'name-desc': 'Tên Z → A',
+};
+export const STATE_FILTERS: DocumentStateFilter[] = ['review', 'processing', 'problem'];
+export const stateFilterLabels: Record<DocumentStateFilter, string> = {
+  review: 'Chờ duyệt', processing: 'Đang xử lý', problem: 'Chưa đọc được',
 };
 export const UNFILED = 'none';
 
@@ -188,10 +200,24 @@ const filterMime: Record<DocumentTypeFilter, string[]> = {
   pdf: ['application/pdf'], docx: [DOCX_MIME], txt: ['text/plain'], md: [MARKDOWN_MIME], image: IMAGE_MIMES,
 };
 
-export function matchesFilters(document: Pick<DocumentSummary, 'file' | 'folderId' | 'typeCode'>, filters: DocumentFilters): boolean {
+export const isProblemDocument = (document: Pick<DocumentSummary, 'status' | 'problem'>) =>
+  (document.status === 'FAILED' || document.status === 'UNSUPPORTED') && document.problem !== 'IMAGE_NO_TEXT';
+
+export const canSummarizeDocument = (document: Pick<DocumentSummary, 'status' | 'problem' | 'summaryStatus'>) =>
+  document.status === 'SUCCEEDED' || document.problem === 'IMAGE_NO_TEXT' || document.summaryStatus === 'READY' || document.summaryStatus === 'PENDING';
+
+export const canAskDocument = (document: Pick<DocumentSummary, 'status' | 'problem' | 'summaryStatus' | 'extractionStatus'>) =>
+  canSummarizeDocument(document) || document.extractionStatus === 'CONFIRMED';
+
+type FilterableDocument = Pick<DocumentSummary, 'file' | 'folderId' | 'typeCode' | 'status' | 'problem' | 'originalDeleting' | 'organizing' | 'summaryStatus' | 'extractionStatus'>;
+
+export function matchesFilters(document: FilterableDocument, filters: DocumentFilters): boolean {
   if (filters.folder !== undefined && document.folderId !== (filters.folder === UNFILED ? null : filters.folder)) return false;
   if (filters.type && !filterMime[filters.type].includes(document.file.mimeType)) return false;
   if (filters.docType && document.typeCode !== (filters.docType === UNCLASSIFIED ? null : filters.docType)) return false;
+  if (filters.state === 'review' && document.extractionStatus !== 'PENDING') return false;
+  if (filters.state === 'processing' && !isChanging(document)) return false;
+  if (filters.state === 'problem' && !isProblemDocument(document)) return false;
   return true;
 }
 
@@ -335,8 +361,8 @@ export function titleProblem(value: string): string | null {
 export const documentsApi = {
   list(cursor?: string, filters: DocumentFilters = {}) {
     const query = new URLSearchParams({
-      limit: '20', ...(cursor ? { cursor } : {}), ...(filters.type ? { type: filters.type } : {}), ...(filters.docType ? { docType: filters.docType } : {}),
-      ...(filters.folder ? { folder: filters.folder } : {}), ...(filters.sort && filters.sort !== 'created' ? { sort: filters.sort } : {}),
+      limit: String(filters.limit ?? 20), ...(cursor ? { cursor } : {}), ...(filters.type ? { type: filters.type } : {}), ...(filters.docType ? { docType: filters.docType } : {}),
+      ...(filters.state ? { state: filters.state } : {}), ...(filters.folder ? { folder: filters.folder } : {}), ...(filters.sort && filters.sort !== 'created' ? { sort: filters.sort } : {}),
     });
     return authClient.request<{ items: DocumentSummary[]; nextCursor: string | null }>(`/documents?${query}`);
   },

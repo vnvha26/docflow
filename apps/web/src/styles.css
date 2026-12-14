@@ -200,7 +200,7 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
 .profile-heading .auth-kicker { margin-bottom: 4px; font-size: 10px; }
 .profile-heading h2 { font-size: 21px; font-weight: 550; letter-spacing: -.5px; margin: 0; color: var(--forest); }
 .profile-icon { width: 42px; height: 42px; display: grid; place-items: center; background: var(--forest); border: 1px solid var(--forest); border-radius: 12px; color: var(--lime); flex-shrink: 0; }
-.profile-card dl { display: grid; grid-template-columns: 1fr 1fr; gap: 23px 50px; margin: 27px 0 30px; }
+.profile-card dl:not(.tasks-stats) { display: grid; grid-template-columns: 1fr 1fr; gap: 23px 50px; margin: 27px 0 30px; }
 .profile-card dt { font-size: 11px; color: var(--muted); margin-bottom: 5px; }
 .profile-card dd { font-size: 14px; color: #2c5a30; margin: 0; overflow-wrap: anywhere; }
 .profile-bottom { display: flex; align-items: center; justify-content: space-between; border-top: 1px solid var(--sage); gap: 20px; padding: 15px 0; }
@@ -243,7 +243,7 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
 .reset-content .change-email { margin-top: 12px; }
 .reset-content .security-note { margin-top: 20px; padding-top: 16px; }
 
-.toast-stack { position: fixed; right: 20px; bottom: 20px; z-index: 40; display: grid; gap: 10px; width: min(440px, calc(100vw - 32px)); pointer-events: none; }
+.toast-stack { position: fixed; right: 24px; bottom: 88px; z-index: 52; display: grid; gap: 10px; width: min(440px, calc(100vw - 32px)); pointer-events: none; }
 .toast-card { pointer-events: auto; display: flex; align-items: flex-start; gap: 11px; padding: 12px 12px 12px 14px; border-radius: 12px; background: var(--forest); color: #ffffff; border: 1px solid #29592e; box-shadow: 0 16px 38px #17411b36; font-size: 13px; line-height: 1.55; animation: toast-in .18s ease-out; }
 .toast-icon { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--lime); color: var(--forest); font-size: 12px; font-weight: 800; flex-shrink: 0; margin-top: 1px; }
 .toast-body { flex: 1; min-width: 0; }
@@ -337,11 +337,11 @@ button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px soli
   .welcome-card .eyebrow { font-size: 10px; }
   .profile-card { padding: 20px 18px 0; margin-top: 16px; }
   .profile-heading h2 { font-size: 19px; }
-  .profile-card dl { gap: 20px; grid-template-columns: 1fr; margin: 20px 0; }
+  .profile-card dl:not(.tasks-stats) { gap: 20px; grid-template-columns: 1fr; margin: 20px 0; }
   .profile-bottom { align-items: flex-start; flex-direction: column; gap: 12px; padding: 15px 0; }
   .account-footer { font-size: 10.5px; }
   .account-dropdown { max-width: calc(100vw - 32px); }
-  .toast-stack { right: 16px; left: 16px; bottom: 16px; width: auto; }
+  .toast-stack { right: 16px; left: 16px; bottom: 82px; width: auto; }
 }
 
 @media (max-width: 380px) {

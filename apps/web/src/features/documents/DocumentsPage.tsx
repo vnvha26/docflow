@@ -8,7 +8,7 @@ import {
   ACCEPT_ATTRIBUTE, canViewOriginal, documentsApi, fileBadgeKind, fileBadgeText, formatBytes, infoLine, isChanging, isProcessing, matchesFilters,
   MAX_UPLOAD_MB, precheck, problemMessage, sortLabels, summaryButtonMeta,
 } from '../../lib/documents';
-import type { DocumentFilters, DocumentSort, DocumentSummary, DocumentTypeFilter, StorageUsage, UploadDecision, UploadResult } from '../../lib/documents';
+import type { DocumentFilters, DocumentSort, DocumentStateFilter, DocumentSummary, DocumentTypeFilter, StorageUsage, UploadDecision, UploadResult } from '../../lib/documents';
 import { docTypeLabel, docTypeOptions, documentTypesApi, typeName } from '../../lib/document-types';
 import type { DocumentTypeInfo } from '../../lib/document-types';
 import { sha256Hex } from '../../lib/duplicates';
@@ -17,6 +17,8 @@ import { canCreateIn, childrenOf, foldersApi, MAX_FOLDER_DEPTH, moveProblem, pat
 import type { Folder, FolderTree } from '../../lib/folders';
 import { movesNotice, newMoves, organizeApi, reviewRows, runNotice, undoNotice } from '../../lib/organize';
 import type { OrganizeView, RecentMove } from '../../lib/organize';
+import { announceReviewChange } from '../../lib/review';
+import { announceTasksChange } from '../../lib/tasks';
 import { folderContents, trashApi, undoTargets } from '../../lib/trash';
 import type { Undo } from '../../lib/trash';
 import { isRunning, summarizeUploads } from '../../lib/upload-summary';
@@ -29,9 +31,9 @@ import { FolderFormDialog, MoveDialog, RenameDialog } from './FolderDialogs';
 import { ALL, DOCUMENT_DRAG, FolderPane, hasFiles } from './FolderPane';
 import type { FolderAction } from './FolderPane';
 import { OrganizeBox } from './OrganizeBox';
-import { openOriginal } from './original-file';
+import { OriginalPreviewModal } from './OriginalPreviewModal';
 import { SummaryDialog } from './SummaryDialog';
-import { FilterMenu, TypeFilterMenu } from './TypeFilterMenu';
+import { FilterMenu, StateFilterMenu, TypeFilterMenu } from './TypeFilterMenu';
 import { useMarquee } from './useMarquee';
 import './documents.css';
 
@@ -103,7 +105,7 @@ export function DocumentsPage({ user }: { user: User }) {
   const [questions, setQuestions] = useState<Question[]>([]);
   const [dragging, setDragging] = useState(false);
   const [summaryOf, setSummaryOf] = useState<DocumentSummary | null>(null);
-  const [viewing, setViewing] = useState<string | null>(null);
+  const [previewOf, setPreviewOf] = useState<DocumentSummary | null>(null);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [drag, setDrag] = useState<{ kind: 'document' | 'folder'; ids: string[] } | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
@@ -111,6 +113,7 @@ export function DocumentsPage({ user }: { user: User }) {
   const [tree, setTree] = useState<FolderTree | null>(null);
   const [fileType, setFileType] = useState<DocumentTypeFilter | undefined>(undefined);
   const [docType, setDocType] = useState<string | undefined>(undefined);
+  const [docState, setDocState] = useState<DocumentStateFilter | undefined>(undefined);
   const [types, setTypes] = useState<DocumentTypeInfo[]>([]);
   const [organize, setOrganize] = useState<OrganizeView | null>(null);
   const [zoneOver, setZoneOver] = useState(false);
@@ -127,11 +130,11 @@ export function DocumentsPage({ user }: { user: User }) {
   const folders = tree?.folders ?? [];
   const openFolder = view === ALL || view === UNFILED ? null : folders.find((folder) => folder.id === view) ?? null;
   const uploadFolderId = openFolder?.id ?? null;
-  const filters: DocumentFilters = { type: fileType, docType, folder: view === ALL ? undefined : view, sort };
+  const filters: DocumentFilters = { type: fileType, docType, state: docState, folder: view === ALL ? undefined : view, sort };
   const currentFilters = useRef(filters);
   currentFilters.current = filters;
   const listRun = useRef(0);
-  const filtered = Boolean(fileType || docType);
+  const filtered = Boolean(fileType || docType || docState);
   const [usage, setUsage] = useState<StorageUsage | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const autoInput = useRef<HTMLInputElement>(null);
@@ -193,9 +196,11 @@ export function DocumentsPage({ user }: { user: User }) {
       setTree(null);
       setFileType(undefined);
       setDocType(undefined);
+      setDocState(undefined);
       setSort('created');
       setDialog(null);
       setSummaryOf(null);
+      setPreviewOf(null);
       setNotice('');
       setOrganize(null);
       setAutoNotice('');
@@ -232,7 +237,7 @@ export function DocumentsPage({ user }: { user: User }) {
     setLoading(true);
     setError('');
     setSelected([]);
-    documentsApi.list(undefined, { type: fileType, docType, folder: view === ALL ? undefined : view, sort }).then((page) => {
+    documentsApi.list(undefined, { type: fileType, docType, state: docState, folder: view === ALL ? undefined : view, sort }).then((page) => {
       if (!active) return;
       setDocuments(page.items);
       setCursor(page.nextCursor);
@@ -243,7 +248,7 @@ export function DocumentsPage({ user }: { user: User }) {
       if (!(failure instanceof StaleSessionError)) setError(failureMessage(failure, 'Chưa thể tải danh sách tài liệu.'));
     }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [user.id, fileType, docType, view, sort, reload]);
+  }, [user.id, fileType, docType, docState, view, sort, reload]);
 
   useEffect(() => {
     let active = true;
@@ -268,11 +273,20 @@ export function DocumentsPage({ user }: { user: User }) {
       const fresh = await inGroups(ids, POLL_PARALLEL, (id) => documentsApi.get(id).catch((failure: unknown) =>
         failure instanceof ApiError && failure.status === 404 ? 'gone' as const : null));
       if (!active) return;
-      setDocuments((previous) => previous.flatMap((known) => {
-        const next = fresh[ids.indexOf(known.id)];
-        if (next === 'gone') return [];
-        return [next ?? known];
-      }));
+      setDocuments((previous) => {
+        let reviewChanged = false;
+        const nextList = previous.flatMap((known) => {
+          const next = fresh[ids.indexOf(known.id)];
+          if (next === 'gone') {
+            reviewChanged = true;
+            return [];
+          }
+          if (next && next.extractionStatus !== known.extractionStatus) reviewChanged = true;
+          return [next ?? known];
+        });
+        if (reviewChanged) announceReviewChange();
+        return nextList;
+      });
       wait = Math.min(Math.round(wait * 1.5), POLL_MAX_MS);
       if (Date.now() < stopAt) timer = setTimeout(poll, wait);
     };
@@ -388,6 +402,8 @@ export function DocumentsPage({ user }: { user: User }) {
             setReload((value) => value + 1);
             refreshTree();
             refreshUsage();
+            announceReviewChange();
+            announceTasksChange();
           } catch (failure) {
             if (failure instanceof ApiError && failure.status === 404) return send(question);
             fail(question.key, failure);
@@ -516,11 +532,9 @@ export function DocumentsPage({ user }: { user: User }) {
     });
   }
 
-  async function viewOriginal(item: DocumentSummary) {
-    setError(''); setViewing(item.id);
-    try { await openOriginal(item, 'view'); }
-    catch (failure) { if (!(failure instanceof StaleSessionError)) setError(failureMessage(failure, 'Chưa thể mở tài liệu.')); }
-    finally { setViewing(null); }
+  function viewOriginal(item: DocumentSummary) {
+    setError('');
+    setPreviewOf(item);
   }
 
   function place(next: DocumentSummary) {
@@ -614,6 +628,8 @@ export function DocumentsPage({ user }: { user: User }) {
     setSelected((previous) => previous.filter((id) => !gone.includes(id)));
     refreshUsage();
     refreshTree();
+    announceReviewChange();
+    announceTasksChange();
     setNotice(gone.length ? `Đã chuyển ${gone.length} tài liệu vào thùng rác.` : '');
     setUndo(gone.length ? { kind: 'DOCUMENT', ids: gone } : null);
     if (gone.length < ids.length) setError(`Chưa xóa được ${ids.length - gone.length} tài liệu. Vui lòng thử lại.`);
@@ -626,6 +642,8 @@ export function DocumentsPage({ user }: { user: User }) {
     else setDocuments((previous) => previous.filter((known) => !pathOf(folders, known.folderId).some((ancestor) => ancestor.id === folder.id)));
     refreshTree();
     refreshUsage();
+    announceReviewChange();
+    announceTasksChange();
     setNotice(`Đã chuyển thư mục ${quoted(folder.name)} vào thùng rác.`);
     setUndo({ kind: 'FOLDER', ids: [folder.id] });
   }
@@ -654,7 +672,7 @@ export function DocumentsPage({ user }: { user: User }) {
   const chosen = selected.filter((id) => documents.some((known) => known.id === id));
   const chosenUnfiled = documents.filter((known) => chosen.includes(known.id) && known.folderId === null && !known.organizing).map((known) => known.id);
   const allChosen = documents.length > 0 && chosen.length === documents.length;
-  const hasModal = Boolean(dialog || summaryOf || questions.length);
+  const hasModal = Boolean(dialog || summaryOf || previewOf || questions.length);
   const marquee = useMarquee(documents.length > 0 && !hasModal, chosen, setSelected);
   const barBefore = useRef(false);
   if (!marquee.box) barBefore.current = chosen.length > 0;
@@ -695,6 +713,8 @@ export function DocumentsPage({ user }: { user: User }) {
       setReload((value) => value + 1);
       refreshTree();
       refreshUsage();
+      announceReviewChange();
+      announceTasksChange();
     } catch (failure) {
       if (!(failure instanceof StaleSessionError)) setError(failureMessage(failure, 'Chưa thể hoàn tác. Vui lòng thử lại.'));
     } finally { setUndoing(false); }
@@ -810,6 +830,8 @@ export function DocumentsPage({ user }: { user: User }) {
             {types.length > 0 && <FilterMenu name="Loại tài liệu" icon="folder" value={docType} options={docTypeOptions(types)}
               currentLabel={docTypeLabel(types, docType)} onChange={setDocType} />}
             <TypeFilterMenu value={fileType} onChange={setFileType} />
+            <StateFilterMenu value={docState} onChange={setDocState} />
+            {filtered && <button type="button" className="text-button search-reset" onClick={() => { setFileType(undefined); setDocType(undefined); setDocState(undefined); }}>Bỏ lọc</button>}
             <select className="filter-select sort-select" aria-label="Sắp xếp" value={sort} onChange={(event) => setSort(event.target.value as DocumentSort)}>
               {(Object.keys(sortLabels) as DocumentSort[]).map((key) => <option key={key} value={key}>{sortLabels[key]}</option>)}
             </select>
@@ -842,7 +864,7 @@ export function DocumentsPage({ user }: { user: User }) {
             <span><Icon name="folder" size={26} /></span>
             <strong>{emptyText.title}</strong>
             <p>{emptyText.hint}</p>
-            {filtered && <button type="button" className="button-secondary" onClick={() => { setFileType(undefined); setDocType(undefined); }}>Bỏ lọc</button>}
+            {filtered && <button type="button" className="button-secondary" onClick={() => { setFileType(undefined); setDocType(undefined); setDocState(undefined); }}>Bỏ lọc</button>}
           </div>}
           {(documents.length > 0 || subfolders.length > 0) && <ul className={`document-list${loading ? ' is-reloading' : ''}`} aria-busy={loading}>
             <li className="document-columns">
@@ -882,7 +904,6 @@ export function DocumentsPage({ user }: { user: User }) {
             </li>)}
             {documents.map((item) => {
               const summaryMeta = summaryButtonMeta(item);
-              const isOpening = viewing === item.id;
               return <li key={item.id} draggable data-document-id={item.id}
                 className={`document-row${drag?.kind === 'document' && drag.ids.includes(item.id) ? ' is-dragged' : ''}${chosen.includes(item.id) ? ' is-selected' : ''}`}
                 onDragStart={(event) => {
@@ -897,13 +918,13 @@ export function DocumentsPage({ user }: { user: User }) {
                   <input type="checkbox" checked={chosen.includes(item.id)} aria-label={`Chọn ${item.title}`} onChange={() => toggleSelected(item.id)} />
                 </label>
                 <button type="button" className={`document-type type-${fileBadgeKind(item)}`} onClick={() => viewOriginal(item)} tabIndex={-1}
-                  disabled={!canViewOriginal(item) || viewing !== null} aria-label={`Xem ${item.title}`}>
-                  {isOpening ? <span className="spinner spinner-tiny" /> : fileBadgeText(item)}
+                  disabled={!canViewOriginal(item)} aria-label={`Xem ${item.title}`}>
+                  {fileBadgeText(item)}
                 </button>
                 <div className="document-info">
                   {canViewOriginal(item)
-                    ? <button type="button" className="document-title file-open" onClick={() => viewOriginal(item)} disabled={viewing !== null}
-                      title={`Bấm để xem · Tên tệp gốc: ${item.file.name}`}>{item.title}{isOpening && <em> · đang mở…</em>}</button>
+                    ? <button type="button" className="document-title file-open" onClick={() => viewOriginal(item)}
+                      title={`Bấm để xem nhanh · Tên tệp gốc: ${item.file.name}`}>{item.title}</button>
                     : <strong className="document-title" title={`Bản gốc không còn lưu nên không xem được · Tên tệp gốc: ${item.file.name}`}>{item.title}</strong>}
                   <p className={`document-line tone-${statusTone(item)}`}>
                     {isProcessing(item) ? <span className="spinner spinner-tiny" /> : <span className="status-dot" aria-hidden="true" />}
@@ -931,6 +952,7 @@ export function DocumentsPage({ user }: { user: User }) {
                     onRemove={() => {
                       setDocuments((previous) => previous.filter((known) => known.id !== item.id));
                       refreshUsage(); refreshTree();
+                      announceReviewChange(); announceTasksChange();
                       setNotice(`Đã chuyển ${quoted(item.title)} vào thùng rác.`); setUndo({ kind: 'DOCUMENT', ids: [item.id] });
                     }} />
                 </div>
@@ -947,6 +969,7 @@ export function DocumentsPage({ user }: { user: User }) {
         {showBox && organize && <OrganizeBox key={user.id} userId={user.id} view={organize} folders={folders} onInspect={inspectOrganizeItem} onChanged={organizeChanged} />}
       </div>
       {questions.length > 0 && !uploads.some(isRunning) && <DuplicateDialog key={questions.map((question) => question.key).join(',')} questions={questions} onSubmit={answer} />}
+      {previewOf && <OriginalPreviewModal key={previewOf.id} document={previewOf} userId={user.id} onSummary={() => setSummaryOf(previewOf)} onClose={() => setPreviewOf(null)} />}
       {summaryOf && <SummaryDialog key={summaryOf.id} document={summaryOf} userId={user.id} onClose={() => setSummaryOf(null)} />}
       {dialog?.kind === 'create' && <FolderFormDialog path={pathOf(folders, dialog.parentId)}
         onSubmit={(folderName, purpose, parentId) => createFolder(parentId, folderName, purpose)} onClose={() => setDialog(null)} />}

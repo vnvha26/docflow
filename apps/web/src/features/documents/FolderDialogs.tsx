@@ -169,20 +169,22 @@ interface ConfirmProps {
   kicker: string;
   title: string;
   label: string;
+  busyLabel?: string;
+  cancelLabel?: string;
   children: ReactNode;
   onSubmit: () => Promise<void>;
   onClose: () => void;
 }
 
-export function ConfirmDialog({ kicker, title, label, children, onSubmit, onClose }: ConfirmProps) {
+export function ConfirmDialog({ kicker, title, label, busyLabel = 'Đang xóa…', cancelLabel = 'Giữ lại', children, onSubmit, onClose }: ConfirmProps) {
   const { saving, error, run } = useSubmit(onClose);
   return <Modal kicker={kicker} title={title} onClose={onClose} locked={saving}>
     <form className="dialog-form" onSubmit={(event) => { event.preventDefault(); void run(onSubmit, []); }}>
       {children}
       {error && <p className="field-error" role="alert">{error}</p>}
       <div className="summary-dialog-actions dialog-actions">
-        <button type="button" className="button-secondary" onClick={onClose} disabled={saving} autoFocus>Giữ lại</button>
-        <button type="submit" className="button-danger" disabled={saving}>{saving ? 'Đang xóa…' : label}</button>
+        <button type="button" className="button-secondary" onClick={onClose} disabled={saving} autoFocus>{cancelLabel}</button>
+        <button type="submit" className="button-danger" disabled={saving}>{saving ? busyLabel : label}</button>
       </div>
     </form>
   </Modal>;

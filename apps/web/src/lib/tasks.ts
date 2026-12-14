@@ -210,3 +210,21 @@ export function badgeCount(count: TaskCount | null): number {
 export function replaceTask(items: readonly TaskEvent[], next: TaskEvent): TaskEvent[] {
   return items.map((item) => (item.id === next.id ? next : item));
 }
+
+export const SNOOZE_MAX_DAYS = 90;
+
+export function toLocalDateTimeInput(date: Date): string {
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+export function defaultSnoozeInput(now = new Date()): { value: string; min: string; max: string } {
+  const tomorrow = new Date(now);
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  tomorrow.setHours(9, 0, 0, 0);
+  return {
+    value: toLocalDateTimeInput(tomorrow),
+    min: toLocalDateTimeInput(new Date(now.getTime() + 2 * 60_000)),
+    max: toLocalDateTimeInput(new Date(now.getTime() + SNOOZE_MAX_DAYS * 86_400_000)),
+  };
+}

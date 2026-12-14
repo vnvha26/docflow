@@ -9,8 +9,8 @@ import { formatDay, formatMoney, recurrenceLabel } from '../../lib/review';
 import { integrationsApi, shouldSuggestTelegram } from '../../lib/integrations';
 import type { IntegrationsStatus } from '../../lib/integrations';
 import {
-  KIND_FILTERS, KIND_LABELS, SNOOZE_CHOICES, TASKS_CHANGED, TIMELINE_RANGES, WEEK_DAYS, addDays, announceTasksChange, badgeCount, dayHeading, dueLabel,
-  groupTimeline, groupWeek, leadsLabel, replaceTask, snoozedLabel, tasksApi, timelineQuery, todayIn, totalsLabel,
+  KIND_FILTERS, KIND_LABELS, SNOOZE_CHOICES, SNOOZE_MAX_DAYS, TASKS_CHANGED, TIMELINE_RANGES, WEEK_DAYS, addDays, announceTasksChange, badgeCount, dayHeading,
+  defaultSnoozeInput, dueLabel, groupTimeline, groupWeek, leadsLabel, replaceTask, snoozedLabel, tasksApi, timelineQuery, todayIn, totalsLabel,
 } from '../../lib/tasks';
 import type { SnoozePreset, TaskAction, TaskEvent, TaskSummary, TimelineRange } from '../../lib/tasks';
 import { ActionEditDialog } from './ActionEditDialog';
@@ -307,21 +307,23 @@ function TaskCard({ task, today, user, busy, disabled, hasChannel, onComplete, o
 }
 
 function SnoozeDialog({ user, task, onClose, onPick }: { user: User; task: TaskEvent; onClose: () => void; onPick: (until: string) => void }) {
-  const [value, setValue] = useState('');
+  const bounds = useMemo(() => defaultSnoozeInput(), []);
+  const [value, setValue] = useState(bounds.value);
   const [error, setError] = useState('');
   function submit(event: FormEvent) {
     event.preventDefault();
     const at = new Date(value);
     if (!value || Number.isNaN(at.getTime())) { setError('Chọn ngày và giờ.'); return; }
     if (at.getTime() <= Date.now() + 60_000) { setError('Thời điểm hoãn phải ở tương lai.'); return; }
+    if (at.getTime() > Date.now() + SNOOZE_MAX_DAYS * 86_400_000) { setError(`Chỉ hoãn được tối đa ${SNOOZE_MAX_DAYS} ngày.`); return; }
     onPick(at.toISOString());
   }
   return <Modal kicker="HOÃN NHẮC" title={task.action.title} onClose={onClose}>
     <form className="dialog-form" onSubmit={submit} noValidate>
       <label className="dialog-field">
         <span>Nhắc lại vào</span>
-        <input type="datetime-local" value={value} onChange={(event) => setValue(event.target.value)} autoFocus />
-        <small>Giờ trên máy của bạn; tối đa 90 ngày tới. Múi giờ tài khoản: {user.timezone}.</small>
+        <input type="datetime-local" value={value} min={bounds.min} max={bounds.max} onChange={(event) => { setValue(event.target.value); setError(''); }} autoFocus />
+        <small>Giờ trên máy của bạn; tối đa {SNOOZE_MAX_DAYS} ngày tới. Múi giờ tài khoản: {user.timezone}.</small>
       </label>
       {error && <p className="field-error" role="alert">{error}</p>}
       <div className="summary-dialog-actions dialog-actions">

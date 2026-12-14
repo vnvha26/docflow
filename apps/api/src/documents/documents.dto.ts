@@ -2,7 +2,7 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import { IsIn, IsInt, IsOptional, IsString, IsUUID, Matches, Max, MaxLength, Min, ValidateIf } from 'class-validator';
 import { MAX_UPLOAD_BYTES } from './documents.types';
-import { DOCUMENT_SORTS, DOCUMENT_TYPE_FILTERS, DocumentSort, DocumentTypeFilter } from './documents.types';
+import { DOCUMENT_SORTS, DOCUMENT_STATE_FILTERS, DOCUMENT_TYPE_FILTERS, DocumentSort, DocumentStateFilter, DocumentTypeFilter } from './documents.types';
 
 export class UploadDocumentDto {
   @ApiPropertyOptional({ maxLength: 255, description: 'Mặc định là tên tệp (bỏ phần mở rộng).' })
@@ -85,6 +85,11 @@ export class ListDocumentsQuery {
   @IsOptional()
   @IsIn(['pending'], { message: 'Bộ lọc duyệt không hợp lệ.' })
   review?: 'pending';
+
+  @ApiPropertyOptional({ enum: DOCUMENT_STATE_FILTERS, description: 'review: chờ duyệt thông tin; processing: đang đọc hoặc phân loại; problem: chưa đọc được / lỗi.' })
+  @IsOptional()
+  @IsIn(DOCUMENT_STATE_FILTERS, { message: 'Trạng thái lọc không hợp lệ.' })
+  state?: DocumentStateFilter;
 
   @ApiPropertyOptional({ description: 'UUID thư mục, hoặc "none" cho tài liệu chưa phân loại. Bỏ trống = mọi thư mục.' })
   @IsOptional()
