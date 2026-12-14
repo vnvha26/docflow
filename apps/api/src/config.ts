@@ -67,6 +67,18 @@ export interface ApiConfig {
   extraction: ExtractionConfig;
   search: SearchConfig;
   qa: QaConfig;
+  telegram: TelegramConfig;
+}
+
+export type TelegramMode = 'polling' | 'webhook' | 'off';
+
+export interface TelegramConfig {
+  botToken?: string;
+  botUsername?: string;
+  mode: TelegramMode;
+  webhookSecret?: string;
+  apiBaseUrl: string;
+  timeoutMs: number;
 }
 
 export interface SearchConfig { semanticMin: number; embedTimeoutMs: number }
@@ -108,6 +120,35 @@ function integerIn(value: string | undefined, fallback: number, min: number, max
   const parsed = Number(value?.trim() || fallback);
   if (!Number.isInteger(parsed) || parsed < min || parsed > max) throw new Error(`${name} phải là số nguyên từ ${min} đến ${max}.`);
   return parsed;
+}
+
+export function readTelegramConfig(env: NodeJS.ProcessEnv): TelegramConfig {
+  const botToken = env.TELEGRAM_BOT_TOKEN?.trim() || undefined;
+  const requested = env.TELEGRAM_MODE?.trim() || (botToken ? 'polling' : 'off');
+  if (!['polling', 'webhook', 'off'].includes(requested)) throw new Error('TELEGRAM_MODE phải là polling, webhook hoặc off.');
+  const mode = (botToken ? requested : 'off') as TelegramMode;
+  const botUsername = env.TELEGRAM_BOT_USERNAME?.trim().replace(/^@/, '') || undefined;
+  if (mode !== 'off' && (!botUsername || !/^[A-Za-z0-9_]{5,32}$/.test(botUsername))) {
+    throw new Error('TELEGRAM_BOT_USERNAME phải là tên bot hợp lệ (5–32 ký tự chữ, số, gạch dưới).');
+  }
+  const webhookSecret = env.TELEGRAM_WEBHOOK_SECRET?.trim() || undefined;
+  if (mode === 'webhook' && (!webhookSecret || webhookSecret.length < 16 || !/^[A-Za-z0-9_-]+$/.test(webhookSecret))) {
+    throw new Error('Chế độ webhook cần TELEGRAM_WEBHOOK_SECRET ít nhất 16 ký tự (chữ, số, _ hoặc -).');
+  }
+  const apiBaseUrl = (env.TELEGRAM_API_BASE_URL?.trim() || 'https://api.telegram.org').replace(/\/+$/, '');
+  try {
+    const parsed = new URL(apiBaseUrl);
+    if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error();
+  } catch {
+    throw new Error('TELEGRAM_API_BASE_URL phải là URL HTTP/HTTPS.');
+  }
+  return {
+    ...(mode === 'off' ? {} : { botToken, botUsername }),
+    mode,
+    ...(mode === 'webhook' ? { webhookSecret } : {}),
+    apiBaseUrl,
+    timeoutMs: integerIn(env.TELEGRAM_TIMEOUT_MS, 10_000, 1_000, 60_000, 'TELEGRAM_TIMEOUT_MS'),
+  };
 }
 
 export function readQaConfig(env: NodeJS.ProcessEnv): QaConfig {
@@ -285,6 +326,7 @@ export function readConfig(env: NodeJS.ProcessEnv): ApiConfig {
     extraction: readExtractionConfig(env),
     search: readSearchConfig(env),
     qa: readQaConfig(env),
+    telegram: readTelegramConfig(env),
   };
 }
 

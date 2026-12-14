@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { AppShell } from '../../components/AppShell';
 import type { User } from '../../lib/api';
+import { NotificationSettings } from './NotificationSettings';
 import { PasswordSettings } from './PasswordSettings';
 import { ProfileSettings } from './ProfileSettings';
 import { SessionPanel } from './SessionPanel';
@@ -18,6 +19,7 @@ export function AccountPage({ user }: { user: User }) {
   return <AppShell user={user}>
     <div className="page-heading"><span className="eyebrow"><span /> CÀI ĐẶT</span><h1>Tài khoản<span>.</span></h1></div>
     <ProfileSettings key={user.id} user={user} />
+    <NotificationSettings key={`notify:${user.id}`} user={user} />
     <PasswordSettings onChanged={() => setSessionsVersion((version) => version + 1)} />
     <SessionPanel key={`${user.id}:${sessionsVersion}`} />
   </AppShell>;

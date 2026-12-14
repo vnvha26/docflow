@@ -91,3 +91,30 @@
   .button-primary.button-compact { width: 100%; min-height: 46px; font-size: 14px; }
   .profile-bottom { align-items: stretch; }
 }
+
+.notify-card .form-alert { margin-top: 14px; }
+.notify-loading, .notify-state { margin: 16px 0 0; font-size: 13.5px; color: #3f4d40; line-height: 1.6; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.notify-state strong { color: var(--forest); }
+.notify-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.notify-row .button-primary { margin-top: 16px; }
+.notify-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--subtle); flex-shrink: 0; }
+.notify-dot.is-on { background: var(--leaf); box-shadow: 0 0 0 3px #0fa24124; }
+.notify-dot.is-off { background: var(--amber); }
+.notify-waiting { margin-top: 4px; padding: 4px 16px 14px; border-radius: 12px; background: var(--lime-soft); }
+.notify-waiting small { display: block; margin-top: 10px; font-size: 12px; color: var(--muted); }
+.notify-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
+.notify-actions .button-primary { margin-top: 0; text-decoration: none; display: inline-flex; align-items: center; }
+.notify-unlink { color: var(--berry); }
+.notify-switch { display: inline-flex; align-items: center; gap: 8px; margin-top: 16px; font-size: 13px; color: var(--forest); cursor: pointer; }
+.notify-switch input { width: 34px; height: 20px; accent-color: var(--leaf); cursor: pointer; }
+.notify-detail { border: 0; padding: 0; margin: 18px 0 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.notify-detail legend { font-size: 13px; font-weight: 550; color: #2c5a30; margin-bottom: 8px; padding: 0; }
+.notify-detail label { display: flex; gap: 10px; align-items: flex-start; padding: 11px 13px; border: 1px solid var(--line); border-radius: 11px; cursor: pointer; background: #ffffff; }
+.notify-detail label.is-on { border-color: var(--leaf); background: var(--mist); }
+.notify-detail input { margin-top: 4px; accent-color: var(--leaf); }
+.notify-detail strong { display: block; font-size: 13.5px; color: var(--forest); }
+.notify-detail small { display: block; font-size: 12px; color: var(--muted); line-height: 1.5; }
+
+@media (max-width: 640px) {
+  .notify-detail { grid-template-columns: 1fr; }
+}

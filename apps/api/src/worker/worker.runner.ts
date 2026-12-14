@@ -12,6 +12,8 @@ import { OrganizeService } from '../organize/organize.service';
 import { ParseService } from '../parsing/parse.service';
 import { QaWorkerService } from '../qa/qa-worker.service';
 import { SummaryService } from '../summary/summary.service';
+import { TelegramPollerService } from '../integrations/telegram-poller.service';
+import { ReminderDispatcherService } from '../reminders/reminder-dispatcher.service';
 
 type Handler = (job: ClaimedJob) => Promise<void>;
 type DeadHandler = (job: ClaimedJob, code: string) => Promise<void>;
@@ -35,6 +37,8 @@ export class WorkerRunner {
     @Inject(ClassifyService) private readonly classifier: ClassifyService,
     @Inject(ExtractService) private readonly extractor: ExtractService,
     @Inject(QaWorkerService) private readonly answers: QaWorkerService,
+    @Inject(ReminderDispatcherService) private readonly dispatcher: ReminderDispatcherService,
+    @Inject(TelegramPollerService) private readonly poller: TelegramPollerService,
     @Inject(API_CONFIG) private readonly config: ApiConfig,
   ) {
     this.handlers = {
@@ -76,6 +80,15 @@ export class WorkerRunner {
     }
   }
 
+  async remind(): Promise<number> {
+    await this.poller.pollOnce().catch(() => this.logger.warn('Vòng đọc tin Telegram thất bại.'));
+    const reminders = await this.dispatcher.tick(this.jobs.workerId).catch(() => {
+      this.logger.error('Vòng gửi nhắc thất bại; sẽ thử lại.');
+      return null;
+    });
+    return reminders?.claimed ?? 0;
+  }
+
   async tick(): Promise<number> {
     await this.jobs.reapExpired();
     const claimed = await this.jobs.claim(Object.keys(this.handlers) as JobKind[], 1);
@@ -93,7 +106,8 @@ export class WorkerRunner {
           const summary = await this.maintenance.runOnce();
           if (Object.values(summary).some(Boolean)) this.logger.log(`Dọn dẹp: ${JSON.stringify(summary)}`);
         }
-        if (await this.tick() > 0) continue;
+        const reminded = await this.remind();
+        if (await this.tick() > 0 || reminded > 0) continue;
       } catch {
         this.logger.error('Vòng xử lý job thất bại; sẽ thử lại.');
       }
