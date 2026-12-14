@@ -123,6 +123,10 @@ const keks = { [kekId]: Buffer.alloc(32, 5).toString('base64'), it2: Buffer.allo
 let fileKeks = `${kekId}:${keks[kekId]}`;
 let worker;
 let aiServer;
+let telegramServer;
+let telegramUrl = 'http://127.0.0.1:9';
+const telegram = { sent: [], updates: [], hang: new Set(), seen: 0 };
+const TELEGRAM_TOKEN = '424242:integration-test-token';
 let aiUrl = 'http://127.0.0.1:9/v1';
 const aiRequests = [];
 
@@ -221,11 +225,39 @@ async function startFakeAi() {
   aiUrl = `http://127.0.0.1:${aiServer.address().port}/v1`;
 }
 
+async function startFakeTelegram() {
+  telegramServer = createHttpServer((incoming, response) => {
+    let raw = '';
+    incoming.on('data', (chunk) => { raw += chunk; });
+    incoming.on('end', () => {
+      const body = JSON.parse(raw || '{}');
+      const method = incoming.url.split('/').pop();
+      const reply = (status, payload) => { response.writeHead(status, { 'content-type': 'application/json' }); response.end(JSON.stringify(payload)); };
+      if (!incoming.url.startsWith(`/bot${TELEGRAM_TOKEN}/`)) return reply(401, { ok: false });
+      if (method === 'getUpdates') {
+        const pending = telegram.updates.filter((update) => update.update_id >= (body.offset ?? 0));
+        telegram.updates = pending;
+        return reply(200, { ok: true, result: pending });
+      }
+      if (method === 'deleteWebhook') return reply(200, { ok: true, result: true });
+      if (method === 'sendMessage') {
+        telegram.sent.push({ chatId: String(body.chat_id), text: body.text });
+        if (telegram.hang.has(String(body.chat_id))) return;
+        return reply(200, { ok: true, result: { message_id: telegram.sent.length } });
+      }
+      reply(404, { ok: false });
+    });
+  });
+  await new Promise((done) => telegramServer.listen(0, '127.0.0.1', done));
+  telegramUrl = `http://127.0.0.1:${telegramServer.address().port}`;
+}
+
 const childEnv = (port) => ({
   ...process.env, NODE_ENV: 'test', DATABASE_URL: databaseUrl, ...(port ? { PORT: String(port) } : {}), WEB_ORIGIN: origin,
   JWT_SECRET: 'docflow-documents-integration-secret-32-chars', FILE_KEKS: fileKeks,
   S3_ENDPOINT: s3.endpoint, S3_ACCESS_KEY: s3.accessKeyId, S3_SECRET_KEY: s3.secretAccessKey, S3_BUCKET: s3.bucket,
   ENCRYPTED_QUOTA_MB: '64', WORKER_POLL_MS: '100', WORKER_MAINTENANCE_MS: '400', OCR_BASE_URL: '', AI_BASE_URL: aiUrl, AI_API_KEY: '', AI_EMBED_MODEL: 'fake-embed', ORGANIZE_WAIT_SECONDS: '3',
+  TELEGRAM_BOT_TOKEN: TELEGRAM_TOKEN, TELEGRAM_BOT_USERNAME: 'docflow_it_bot', TELEGRAM_MODE: 'polling', TELEGRAM_API_BASE_URL: telegramUrl, TELEGRAM_TIMEOUT_MS: '2000',
 });
 
 function startWorker() {
@@ -237,8 +269,10 @@ function startWorker() {
   });
 }
 
+const workerAlive = () => Boolean(worker) && worker.exitCode === null && worker.signalCode === null;
+
 async function stopWorker() {
-  if (worker && worker.exitCode === null) {
+  if (workerAlive()) {
     const stopped = once(worker, 'exit');
     worker.kill('SIGTERM');
     const timer = setTimeout(() => worker.kill('SIGKILL'), 3_000);
@@ -275,7 +309,7 @@ async function startApi() {
 }
 
 async function stopApi() {
-  if (server && server.exitCode === null) {
+  if (server && server.exitCode === null && server.signalCode === null) {
     const stopped = once(server, 'exit');
     server.kill('SIGTERM');
     const timer = setTimeout(() => server.kill('SIGKILL'), 3_000);
@@ -373,6 +407,7 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
       requestChecksumCalculation: 'WHEN_REQUIRED', responseChecksumValidation: 'WHEN_REQUIRED',
     });
     await startFakeAi();
+    await startFakeTelegram();
     await startApi();
     startWorker();
     users.a = await createUser('a');
@@ -389,6 +424,8 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
     await stopApi();
     aiServer?.closeAllConnections();
     aiServer?.close();
+    telegramServer?.closeAllConnections();
+    telegramServer?.close();
     if (!db) return;
     try {
       const ids = (await db.user.findMany({ where: { email: { startsWith: prefix } }, select: { id: true } })).map((user) => user.id);
@@ -412,7 +449,7 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
 
   test('an upload is kept as one encrypted original, never in plaintext, and the worker reads its text', async (t) => {
     await stopWorker();
-    t.after(() => { if (!worker || worker.exitCode !== null) startWorker(); });
+    t.after(() => { if (!workerAlive()) startWorker(); });
     const content = text();
     const result = await upload(users.a, { name: 'Ghi chú thuê nhà.txt', data: content, type: 'text/plain' });
     assert.equal(result.status, 201);
@@ -606,7 +643,7 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
   test('B4: documents uploaded before parsing existed are picked up; a lost source fails, and the same file can then be uploaded as a new document', async (t) => {
     const user = await createUser('parse-backfill');
     await stopWorker();
-    t.after(() => { if (!worker || worker.exitCode !== null) startWorker(); });
+    t.after(() => { if (!workerAlive()) startWorker(); });
     const waiting = (await upload(user, { name: 'cu.txt', data: text() })).body.document;
     const lostContent = text();
     const lost = (await upload(user, { name: 'mat.txt', data: lostContent })).body.document;
@@ -830,7 +867,7 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
 
   test('files up to 50 MiB are accepted and stored encrypted', async (t) => {
     await stopWorker();
-    t.after(() => { if (!worker || worker.exitCode !== null) startWorker(); });
+    t.after(() => { if (!workerAlive()) startWorker(); });
     const user = await createUser('large');
     const content = pdf(50 * MiB - 64);
     const result = await upload(user, { name: 'lon.pdf', data: content, type: 'application/pdf' });
@@ -988,7 +1025,7 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
     assert.equal((await parsed(owner, doc.id)).status, 'SUCCEEDED');
     await eventually(async () => (await request(`/api/documents/${doc.id}/summary`, { token: owner.token })).body.status === 'READY', 'the first summary should be made');
     await stopWorker();
-    t.after(() => { if (!worker || worker.exitCode !== null) startWorker(); });
+    t.after(() => { if (!workerAlive()) startWorker(); });
     const version = await db.documentVersion.findFirstOrThrow({ where: { documentId: doc.id } });
     await db.$executeRaw`UPDATE "Summary" SET "status" = 'PENDING', "text" = NULL, "keyPoints" = '[]', "modelId" = NULL, "promptVersion" = NULL WHERE "versionId" = ${version.id}::uuid`;
     const job = await db.aIJob.create({ data: { userId: owner.id, kind: 'SUMMARIZE', documentId: doc.id, versionId: version.id, idempotencyKey: `summarize:${version.id}:it:${randomUUID()}`, priority: -1, maxAttempts: 3 } });
@@ -1705,7 +1742,7 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
 
   test('jobs: concurrent claims never share a job; retries back off; expired leases are fenced', async (t) => {
     await stopWorker();
-    t.after(() => { if (!worker || worker.exitCode !== null) startWorker(); });
+    t.after(() => { if (!workerAlive()) startWorker(); });
     const { JobQueue } = await compiled('jobs/job-queue.service.js');
     const user = users.b;
     const ids = [];
@@ -2590,6 +2627,113 @@ describe('documents over HTTP with PostgreSQL and S3 storage', {
     assert.deepEqual(obligations.map((row) => row.documentId), [lease.id, lease.id]);
     assert.ok(obligations.flatMap((row) => row.actions).some((action) => action.id === rentAction.id && action.nextDueDate));
     assertPrivate(obligations);
+  });
+
+  test('E3/E6 Telegram: deep link via polling backfills reminders; two dispatchers send once; snooze after send is a new delivery; timeout is UNKNOWN and never resent; trash and unlink stop sending', async (t) => {
+    const owner = await createUser('telegram');
+    const api = (path, method = 'GET', body, token = owner.token) => request(path, { method, body, token });
+    const schedule = await compiled('obligations/schedule.js');
+    const today = schedule.todayIn('Asia/Ho_Chi_Minh', new Date());
+    const chat = String(700000000 + Math.floor(Math.random() * 200000000));
+
+    const before = (await api('/api/integrations')).body;
+    assert.deepEqual([before.telegram.configured, before.telegram.linked, before.telegram.botUsername, before.notificationDetail], [true, false, 'docflow_it_bot', 'MINIMAL']);
+    const bill = (await upload(owner, { name: 'hoa-don-telegram.txt', data: text(`HÓA ĐƠN TIỀN ĐIỆN CT tháng 12/2026.\nTổng tiền thanh toán: 523.000 VNĐ. ${randomUUID()}\n`) })).body.document;
+    await eventually(async () => Boolean(await db.extractedMetadata.findFirst({ where: { documentId: bill.id, status: 'PENDING' } })), 'the bill waits for review', 30_000);
+    const pending = await db.extractedMetadata.findFirstOrThrow({ where: { documentId: bill.id, status: 'PENDING' } });
+    const confirmed = await api(`/api/documents/${bill.id}/extraction/confirm`, 'POST', {
+      metadataId: pending.id, expectedRevision: pending.revision.toString(), typeCode: 'UTILITY_BILL',
+      fields: { ...pending.fields, dueDate: schedule.addDays(today, 10), totalAmount: 523000, paymentStatus: 'UNPAID', providerName: 'EVN Hà Nội' },
+    });
+    assert.equal(confirmed.status, 200);
+    const event = await db.event.findFirstOrThrow({ where: { userId: owner.id, status: 'UPCOMING', action: { obligation: { documentId: bill.id } } } });
+    assert.equal(await db.reminder.count({ where: { eventId: event.id } }), 0, 'no channel yet, no reminders');
+
+    const link = await api('/api/integrations/telegram/link', 'POST');
+    assert.equal(link.status, 200);
+    const token = new URL(link.body.deepLink).searchParams.get('start');
+    assert.match(link.body.deepLink, /^https:\/\/t\.me\/docflow_it_bot\?start=[A-Za-z0-9_-]{32}$/);
+    const stored = await db.integration.findFirstOrThrow({ where: { userId: owner.id } });
+    assert.equal(stored.verificationCodeHash, createHash('sha256').update(token).digest('hex'));
+    assert.equal((await api('/api/integrations')).body.telegram.pendingExpiresAt, link.body.expiresAt);
+    assert.equal((await api('/api/integrations/telegram/link', 'POST', undefined, null)).status, 401);
+
+    telegram.updates.push({ update_id: ++telegram.seen, message: { text: `/start ${token}`, chat: { id: -1000 - telegram.seen, type: 'group' } } });
+    telegram.updates.push({ update_id: ++telegram.seen, message: { text: `/start ${token}`, chat: { id: Number(chat), type: 'private' } } });
+    await eventually(async () => Boolean((await db.integration.findFirstOrThrow({ where: { userId: owner.id } })).verifiedAt), 'the worker polls /start and links the chat', 20_000);
+    const status = (await api('/api/integrations')).body.telegram;
+    assert.deepEqual([status.linked, status.enabled, status.targetMasked.endsWith(chat.slice(-3)), status.pendingExpiresAt], [true, true, true, null]);
+    assertPrivate(status);
+    assert.ok(!JSON.stringify(status).includes(chat), 'the chat id is never returned in full');
+    await eventually(() => telegram.sent.some((message) => message.chatId === chat && message.text.startsWith('Đã liên kết DocFlow')), 'the bot confirms the link');
+    assert.ok(telegram.sent.some((message) => message.text.startsWith('DocFlow chỉ gửi nhắc hạn trong cuộc trò chuyện riêng')), 'a group chat is refused');
+    const backfilled = await db.reminder.findMany({ where: { eventId: event.id, status: 'PENDING' }, orderBy: { leadMinutes: 'desc' } });
+    assert.ok(backfilled.length >= 1, 'linking backfills reminders for upcoming events');
+    assert.ok(backfilled.every((row) => row.scheduledAt > new Date()));
+
+    await stopWorker();
+    t.after(() => { if (!workerAlive()) startWorker(); });
+    const [{ ReminderDispatcherService }, { TelegramClient }] = await Promise.all([compiled('reminders/reminder-dispatcher.service.js'), compiled('integrations/telegram.client.js')]);
+    const config = (timeoutMs = 2000) => ({ webOrigin: origin, telegram: { mode: 'polling', botToken: TELEGRAM_TOKEN, botUsername: 'docflow_it_bot', apiBaseUrl: telegramUrl, timeoutMs } });
+    const dispatcher = (timeoutMs) => new ReminderDispatcherService(db, new TelegramClient(config(timeoutMs)), config(timeoutMs));
+    const toChat = () => telegram.sent.filter((message) => message.chatId === chat && message.text.startsWith('Nhắc hạn DocFlow'));
+    const [first, ...others] = backfilled;
+    if (others.length) await db.reminder.deleteMany({ where: { id: { in: others.map((row) => row.id) } } });
+    await db.reminder.update({ where: { id: first.id }, data: { scheduledAt: new Date(Date.now() - 60_000) } });
+
+    const ticks = await Promise.all([dispatcher().tick('it-worker-a'), dispatcher().tick('it-worker-b')]);
+    assert.equal(ticks.reduce((total, tick) => total + tick.sent, 0), 1);
+    assert.equal(toChat().length, 1, 'two dispatchers racing send exactly one message');
+    assert.match(toChat()[0].text, /Thanh toán: .*\nHạn: \d{2}\/\d{2}\/\d{4}\nXem và đánh dấu hoàn thành: http:\/\/localhost:5173\/tasks$/);
+    assert.doesNotMatch(toChat()[0].text, /523|Số tiền|Bên liên quan/, 'MINIMAL by default');
+    const sentRow = await db.reminder.findUniqueOrThrow({ where: { id: first.id } });
+    assert.deepEqual([sentRow.status, Boolean(sentRow.sentAt), sentRow.leaseOwner], ['SENT', true, null]);
+    const firstNote = await db.notification.findFirstOrThrow({ where: { reminderId: first.id } });
+    assert.deepEqual([firstNote.status, firstNote.idempotencyKey, firstNote.deliveryGeneration], ['SENT', `rem:${first.id}:g1`, 1]);
+    await dispatcher().tick('it-worker-a');
+    assert.equal(toChat().length, 1, 'a sent reminder is not sent again');
+
+    const due = async () => db.reminder.update({ where: { id: first.id }, data: { snoozedUntil: new Date(Date.now() - 1000) } });
+    const task = async () => (await api('/api/events?limit=100')).body.items.find((item) => item.id === event.id);
+    assert.equal((await api(`/api/integrations/notification-detail`, 'PATCH', { notificationDetail: 'DETAILED' })).body.notificationDetail, 'DETAILED');
+    assert.equal((await api(`/api/events/${event.id}/snooze`, 'POST', { expectedRevision: (await task()).revision, preset: '1h' })).status, 200);
+    const reopened = await db.reminder.findUniqueOrThrow({ where: { id: first.id } });
+    assert.deepEqual([reopened.status, reopened.deliveryGeneration], ['PENDING', 2], 'snoozing after sending re-opens it as generation 2');
+    await due();
+    await dispatcher().tick('it-worker-a');
+    assert.equal(toChat().length, 2);
+    assert.match(toChat()[1].text, /Số tiền: 523\.000 ₫\nBên liên quan: EVN Hà Nội/, 'DETAILED adds the amount and counterparty');
+    assert.deepEqual((await db.notification.findMany({ where: { reminderId: first.id }, orderBy: { deliveryGeneration: 'asc' } })).map((row) => [row.deliveryGeneration, row.status, row.idempotencyKey]),
+      [[1, 'SENT', `rem:${first.id}:g1`], [2, 'SENT', `rem:${first.id}:g2`]], 'both deliveries keep their own history row');
+
+    telegram.hang.add(chat);
+    assert.equal((await api(`/api/events/${event.id}/snooze`, 'POST', { expectedRevision: (await task()).revision, preset: '1h' })).status, 200);
+    await due();
+    const timedOut = await dispatcher(1000).tick('it-worker-a');
+    assert.equal(timedOut.unknown, 1);
+    const unknownNote = await db.notification.findFirstOrThrow({ where: { reminderId: first.id, deliveryGeneration: 3 } });
+    assert.deepEqual([unknownNote.status, unknownNote.lastErrorCode], ['UNKNOWN', 'DELIVERY_TIMEOUT']);
+    assert.equal((await db.reminder.findUniqueOrThrow({ where: { id: first.id } })).status, 'FAILED');
+    const sentBefore = toChat().length;
+    await dispatcher(1000).tick('it-worker-b');
+    assert.equal(toChat().length, sentBefore, 'an UNKNOWN delivery is never sent twice');
+    telegram.hang.delete(chat);
+
+    assert.equal((await api(`/api/events/${event.id}/snooze`, 'POST', { expectedRevision: (await task()).revision, preset: '1h' })).status, 200);
+    await due();
+    assert.equal((await api(`/api/documents/${bill.id}`, 'DELETE')).status, 204);
+    await dispatcher().tick('it-worker-a');
+    assert.equal(toChat().length, sentBefore, 'a trashed document sends nothing');
+    assert.equal((await db.reminder.findUniqueOrThrow({ where: { id: first.id } })).status, 'PENDING', 'it waits in case the document is restored');
+
+    assert.equal((await request('/api/integrations/telegram/webhook', { method: 'POST', body: { update_id: 1 } })).status, 404, 'no webhook in polling mode');
+    const unlinked = await api('/api/integrations/telegram', 'DELETE');
+    assert.deepEqual([unlinked.status, unlinked.body.telegram.linked, unlinked.body.telegram.enabled], [200, false, false]);
+    assert.equal((await db.reminder.findUniqueOrThrow({ where: { id: first.id } })).status, 'CANCELLED');
+    assert.equal(await db.notification.count({ where: { reminderId: first.id } }), 3, 'unlinking keeps delivery history');
+    assert.equal((await api('/api/integrations/telegram/test', 'POST')).status, 409);
+    const strangerView = (await api('/api/integrations', 'GET', undefined, users.a.token)).body.telegram;
+    assert.equal(strangerView.linked, false);
   });
 
   test('listing is per user, newest first, with cursor pagination', async () => {

@@ -6,6 +6,8 @@ import { Modal } from '../../components/Modal';
 import { ApiError, StaleSessionError } from '../../lib/api';
 import type { User } from '../../lib/api';
 import { formatDay, formatMoney, recurrenceLabel } from '../../lib/review';
+import { integrationsApi, shouldSuggestTelegram } from '../../lib/integrations';
+import type { IntegrationsStatus } from '../../lib/integrations';
 import {
   KIND_FILTERS, KIND_LABELS, SNOOZE_CHOICES, TASKS_CHANGED, TIMELINE_RANGES, WEEK_DAYS, addDays, announceTasksChange, badgeCount, dayHeading, dueLabel,
   groupTimeline, groupWeek, leadsLabel, replaceTask, snoozedLabel, tasksApi, timelineQuery, todayIn, totalsLabel,
@@ -57,6 +59,7 @@ export function TasksPage({ user }: { user: User }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [editing, setEditing] = useState<TaskEvent | null>(null);
   const [picking, setPicking] = useState<TaskEvent | null>(null);
+  const [channels, setChannels] = useState<IntegrationsStatus | null>(null);
   const run = useRef(0);
   const today = todayIn(user.timezone);
 
@@ -77,6 +80,11 @@ export function TasksPage({ user }: { user: User }) {
   }, [user.id, query]);
 
   useEffect(() => { document.title = 'Việc cần làm | DocFlow'; }, []);
+  useEffect(() => {
+    let alive = true;
+    integrationsApi.status(user.id).then((next) => { if (alive) setChannels(next); }).catch(() => undefined);
+    return () => { alive = false; };
+  }, [user.id]);
   useEffect(() => { setItems([]); setCursor(null); load(); }, [load]);
   useEffect(() => {
     window.addEventListener(TASKS_CHANGED, load);
@@ -171,7 +179,8 @@ export function TasksPage({ user }: { user: User }) {
           <div className="tasks-stat-money"><dt>Cần trả tuần này</dt><dd>{totalsLabel(summary.totalsByCurrency)}</dd></div>
         </dl>}
       </div>
-      {summary && !summary.hasChannel && <p className="tasks-hint"><Icon name="bell" size={15} />Chưa có kênh nhận nhắc. Liên kết Telegram trong <Link to="/account">Cài đặt tài khoản</Link> để được nhắc tự động và dùng nút Hoãn.</p>}
+      {summary && !summary.hasChannel && shouldSuggestTelegram(channels, summary.overdue + summary.dueThisWeek + (tab === 'timeline' && range === 'done' ? 0 : items.length)) && <p className="tasks-hint"><Icon name="bell" size={15} />Chưa có kênh nhận nhắc hạn. <Link to="/account#notifications">Liên kết Telegram để nhận nhắc hạn →</Link></p>}
+      {summary && !summary.hasChannel && channels?.telegram.configured && channels.telegram.linked && <p className="tasks-hint"><Icon name="bell" size={15} />Nhắc qua Telegram đang tạm tắt. <Link to="/account#notifications">Bật lại trong Cài đặt →</Link></p>}
       {tab === 'timeline' && <div className="tasks-filters">
         <div className="tasks-range" role="group" aria-label="Khoảng thời gian">
           {TIMELINE_RANGES.map((item) => <button key={item.value} type="button" aria-pressed={range === item.value} className={range === item.value ? 'is-active' : ''}
@@ -280,7 +289,7 @@ function TaskCard({ task, today, user, busy, disabled, hasChannel, onComplete, o
             {SNOOZE_CHOICES.map((choice) => <button key={choice.preset} type="button" className="text-button menu-item" disabled={disabled}
               onClick={() => { close(); onSnooze(task, { preset: choice.preset }); }}>{choice.label}</button>)}
             <button type="button" className="text-button menu-item" disabled={disabled} onClick={() => { close(); onPick(task); }}>Chọn ngày giờ…</button>
-          </> : <p className="task-menu-note">Cần liên kết Telegram để hoãn lời nhắc. <Link to="/account" onClick={close}>Mở cài đặt</Link></p>}
+          </> : <p className="task-menu-note">Cần bật nhắc qua Telegram để hoãn lời nhắc. <Link to="/account#notifications" onClick={close}>Mở cài đặt</Link></p>}
         </div>
       </details>}
       <details ref={moreMenu} className="document-menu task-menu"

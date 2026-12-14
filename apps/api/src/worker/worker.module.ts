@@ -10,10 +10,11 @@ import { ParsingModule } from '../parsing/parsing.module';
 import { QaModule } from '../qa/qa.module';
 import { RetentionModule } from '../retention/retention.module';
 import { SummaryModule } from '../summary/summary.module';
+import { TelegramWorkerModule } from '../integrations/telegram-worker.module';
 import { WorkerRunner } from './worker.runner';
 
 @Module({
-  imports: [SettingsModule, DatabaseModule, JobsModule, CryptoModule, RetentionModule, ParsingModule, AiModule, SummaryModule, OrganizeModule, ExtractionModule, QaModule],
+  imports: [SettingsModule, DatabaseModule, JobsModule, CryptoModule, RetentionModule, ParsingModule, AiModule, SummaryModule, OrganizeModule, ExtractionModule, QaModule, TelegramWorkerModule],
   providers: [WorkerRunner],
 })
 export class WorkerModule {}
