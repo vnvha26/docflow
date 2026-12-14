@@ -8,13 +8,14 @@ import { documentTypesApi } from '../../lib/document-types';
 import type { DocumentTypeField, DocumentTypeInfo } from '../../lib/document-types';
 import { documentsApi } from '../../lib/documents';
 import type { DocumentSummary } from '../../lib/documents';
-import { openAskChat } from '../../lib/qa';
+import { MAX_LINK_QUOTE, openAskChat, quoteRange } from '../../lib/qa';
 import {
   REVIEW_CHANGED, actionLine, announceReviewChange, confidenceLabel, evidenceNote, formatDay, fromForm, highlight, initialPaneMode, pageLabel, reviewApi, sameForm, toForm,
 } from '../../lib/review';
 import type { ExtractionDetail, FormValues, ObligationPreview, ReviewItem, ReviewPaneMode } from '../../lib/review';
 import { openOriginal } from '../documents/original-file';
 import { MAX_HIGHLIGHT, keywordRanges, splitHighlights } from '../../lib/search';
+import type { Range } from '../../lib/search';
 import { OriginalViewer } from './OriginalViewer';
 import './review.css';
 
@@ -34,6 +35,11 @@ function initialDraft(detail: ExtractionDetail, types: DocumentTypeInfo[]): Draf
   return { typeCode, baseType: typeCode, values, baseline: values };
 }
 
+function focusRanges(content: string, quote: string, words: string): Range[] {
+  const found = quote ? quoteRange(content, quote) : null;
+  return found ? [found] : words ? keywordRanges(content, words) : [];
+}
+
 const isDirty = (draft: Draft) => draft.typeCode !== draft.baseType || !sameForm(draft.values, draft.baseline);
 
 export function ReviewPage({ user }: { user: User }) {
@@ -41,6 +47,7 @@ export function ReviewPage({ user }: { user: User }) {
   const focusDoc = params.get('doc');
   const focusChunk = params.get('chunk');
   const focusWords = params.get('hl')?.slice(0, MAX_HIGHLIGHT) ?? '';
+  const focusQuote = params.get('quote')?.slice(0, MAX_LINK_QUOTE * 2) ?? '';
   const [types, setTypes] = useState<DocumentTypeInfo[]>([]);
   const [filter, setFilter] = useState('');
   const [items, setItems] = useState<ReviewItem[] | null>(null);
@@ -354,8 +361,8 @@ export function ReviewPage({ user }: { user: User }) {
               const page = pageLabel(chunk);
               return <div className={`review-chunk${chunk.id === focusChunk ? ' is-focused' : ''}`} data-chunk={chunk.id} key={chunk.id}>
                 {page && <span className="review-page-label">{page}</span>}
-                {!mark && focusWords && chunk.id === focusChunk
-                  ? <p>{splitHighlights(chunk.content, keywordRanges(chunk.content, focusWords)).map((part, index) => (part.mark
+                {!mark && (focusQuote || focusWords) && chunk.id === focusChunk
+                  ? <p>{splitHighlights(chunk.content, focusRanges(chunk.content, focusQuote, focusWords)).map((part, index) => (part.mark
                     ? <mark key={index} className="review-keyword">{part.text}</mark> : <span key={index}>{part.text}</span>))}</p>
                   : <p>{before}{mark && <mark>{mark}</mark>}{after}</p>}
               </div>;

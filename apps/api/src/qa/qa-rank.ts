@@ -1,5 +1,5 @@
 import { RRF_K } from '../search/search-rank';
-import { QaSource, UNFILED_FOLDER } from './qa-text';
+import { Neighbor, QaSource, UNFILED_FOLDER } from './qa-text';
 
 export const QA_KEYWORD_CHUNKS = 20;
 export const QA_KEYWORD_DOCUMENTS = 8;
@@ -8,6 +8,9 @@ export const QA_SEMANTIC_DOCUMENTS = 5;
 export const QA_UPCOMING_DOCUMENTS = 6;
 export const QA_PER_DOCUMENT = 3;
 export const SOURCE_MAX_CHARS = 2_400;
+export const NEIGHBOR_SOURCES = 3;
+export const NEIGHBOR_CHARS = 300;
+const MAX_OVERLAP = 800;
 
 export interface ChunkRow {
   chunkId: string;
@@ -33,15 +36,14 @@ export interface SelectOptions {
   maxChars: number;
 }
 
-export function fuseChunkIds(keyword: readonly string[], semantic: readonly string[]): string[] {
+export function fuseChunkIds(...lists: readonly (readonly string[])[]): string[] {
   const score = new Map<string, number>();
   const best = new Map<string, number>();
   const add = (ids: readonly string[]) => ids.forEach((id, index) => {
     score.set(id, (score.get(id) ?? 0) + 1 / (RRF_K + index + 1));
     best.set(id, Math.min(best.get(id) ?? Infinity, index));
   });
-  add([...new Set(keyword)]);
-  add([...new Set(semantic)]);
+  for (const list of lists) add([...new Set(list)]);
   return [...score.keys()].sort((a, b) => score.get(b)! - score.get(a)! || best.get(a)! - best.get(b)! || a.localeCompare(b));
 }
 
@@ -102,4 +104,56 @@ export function selectSources(
     }
   }
   return sources.map((source, index) => ({ id: `S${index + 1}`, ...source }));
+}
+
+export interface NeighborRow {
+  baseId: string;
+  offset: -1 | 1;
+  chunkId: string;
+  content: string;
+  pageFrom: number | null;
+  pageTo: number | null;
+}
+
+function overlapLength(left: string, right: string): number {
+  const limit = Math.min(left.length, right.length, MAX_OVERLAP);
+  for (let size = limit; size >= 20; size--) {
+    if (left.endsWith(right.slice(0, size))) return size;
+  }
+  return 0;
+}
+
+export function tailOf(previous: string, current: string, max = NEIGHBOR_CHARS): string {
+  const text = previous.slice(0, previous.length - overlapLength(previous, current)).trimEnd();
+  if (text.length <= max) return text.trim();
+  const cut = text.indexOf(' ', text.length - max);
+  return text.slice(cut > 0 && cut < text.length - max / 2 ? cut + 1 : text.length - max).trim();
+}
+
+export function headOf(next: string, current: string, max = NEIGHBOR_CHARS): string {
+  const text = next.slice(overlapLength(current, next)).trimStart();
+  if (text.length <= max) return text.trim();
+  const cut = text.lastIndexOf(' ', max);
+  return text.slice(0, cut > max / 2 ? cut : max).trim();
+}
+
+export function attachNeighbors(sources: readonly QaSource[], rows: readonly NeighborRow[], maxChars: number): QaSource[] {
+  const taken = new Set(sources.flatMap((source) => (source.chunkId ? [source.chunkId] : [])));
+  let total = sources.reduce((sum, source) => sum + source.text.length, 0);
+  let expanded = 0;
+  return sources.map((source) => {
+    if (source.kind !== 'chunk' || !source.chunkId || expanded >= NEIGHBOR_SOURCES) return source;
+    expanded++;
+    const pick = (offset: -1 | 1): Neighbor | null => {
+      const row = rows.find((item) => item.baseId === source.chunkId && item.offset === offset);
+      if (!row || taken.has(row.chunkId)) return null;
+      const text = offset === -1 ? tailOf(row.content, source.text) : headOf(row.content, source.text);
+      if (text.length < 2 || total + text.length > maxChars) return null;
+      total += text.length;
+      return { chunkId: row.chunkId, pageFrom: row.pageFrom, pageTo: row.pageTo, text };
+    };
+    const before = pick(-1);
+    const after = pick(1);
+    return before || after ? { ...source, before, after } : source;
+  });
 }

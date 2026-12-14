@@ -9,7 +9,7 @@ import { safeTimezone } from '../obligations/schedule';
 import { QaRetrievalService, QaScope } from './qa-retrieval.service';
 import {
   ANSWER_INSTRUCTIONS, ANSWER_OUTPUT_TOKENS, AnswerOutput, HistoryTurn, NO_SOURCES_ANSWER, QA_PROMPT_VERSION, QaSource, REWRITE_INSTRUCTIONS,
-  REWRITE_OUTPUT_TOKENS, REWRITE_SCHEMA, RewriteOutput, answerInput, answerSchema, collapse, fallbackQuery, rewriteInput,
+  REWRITE_OUTPUT_TOKENS, REWRITE_SCHEMA, RewriteOutput, answerInput, answerSchema, cleanSubQueries, collapse, fallbackQuery, isMultiPartQuestion, rewriteInput,
 } from './qa-text';
 import { VerifiedAnswer, verifyAnswer } from './qa-verify';
 
@@ -77,8 +77,10 @@ export class QaWorkerService {
     }
     if (!await this.jobs.extend(job, ANSWER_LEASE_SECONDS)) throw new Error('LEASE_LOST');
     const history = await this.history(job.userId, question.conversationId, question.turnNumber);
-    const rewrittenQuery = question.turnNumber > 1 ? await this.rewrite(history, question.question) : null;
-    const retrieval = await this.retrieval.retrieve(job.userId, scope, rewrittenQuery ?? question.question);
+    const plan = question.turnNumber > 1 || isMultiPartQuestion(question.question) ? await this.plan(history, question.question) : null;
+    const rewrittenQuery = question.turnNumber > 1 ? plan?.query ?? null : null;
+    const standalone = question.turnNumber > 1 && plan?.rewritten ? plan.query : null;
+    const retrieval = await this.retrieval.retrieve(job.userId, scope, rewrittenQuery ?? question.question, plan?.subQueries ?? []);
     const outcome: Outcome = {
       verified: { status: 'NOT_FOUND', answer: NO_SOURCES_ANSWER, citations: [], citedDocumentIds: [] },
       rewrittenQuery, mode: retrieval.mode, model: null, promptTokens: null, outputTokens: null,
@@ -90,7 +92,7 @@ export class QaWorkerService {
         ? await this.prisma.user.findUnique({ where: { id: job.userId }, select: { timezone: true } }) : null;
       const today = todayInZone(user?.timezone ?? '');
       const result = await this.ai.complete<AnswerOutput>({
-        name: 'answer', instructions: ANSWER_INSTRUCTIONS, document: answerInput(history, question.question, retrieval.sources, today),
+        name: 'answer', instructions: ANSWER_INSTRUCTIONS, document: standalone ? answerInput([], standalone, retrieval.sources, today) : answerInput(history, question.question, retrieval.sources, today),
         schema: answerSchema(retrieval.sources.map((source) => source.id)), maxOutputTokens: ANSWER_OUTPUT_TOKENS,
       });
       output = result.value;
@@ -153,18 +155,18 @@ export class QaWorkerService {
     return rows.reverse().map((row) => ({ question: row.question, answer: row.answer ?? '' }));
   }
 
-  private async rewrite(history: HistoryTurn[], question: string): Promise<string> {
-    if (!history.length) return collapse(question);
+  private async plan(history: HistoryTurn[], question: string): Promise<{ query: string; subQueries: string[]; rewritten: boolean }> {
     try {
       const result = await this.ai.complete<RewriteOutput>({
         name: 'rewrite_query', instructions: REWRITE_INSTRUCTIONS, document: rewriteInput(history, question),
         schema: REWRITE_SCHEMA, maxOutputTokens: REWRITE_OUTPUT_TOKENS,
       });
       const value = collapse(result.value.standaloneQuery);
-      return value.length >= 2 ? value.slice(0, 600) : fallbackQuery(history, question);
+      const query = value.length >= 2 ? value.slice(0, 600) : history.length ? fallbackQuery(history, question) : collapse(question);
+      return { query, subQueries: cleanSubQueries(result.value.subQueries, query), rewritten: value.length >= 2 };
     } catch {
-      this.logger.warn('Không viết lại được câu hỏi nối tiếp; dùng câu ghép.');
-      return fallbackQuery(history, question);
+      this.logger.warn('Không phân tích được câu hỏi; dùng câu hỏi gốc.');
+      return { query: history.length ? fallbackQuery(history, question) : collapse(question), subQueries: [], rewritten: false };
     }
   }
 

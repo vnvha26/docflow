@@ -10,8 +10,8 @@ import { LruCache } from '../search/search-rank';
 import { likePattern } from '../search/search-text';
 import { vectorLiteral } from '../organize/organize-text';
 import {
-  ChunkRow, DocumentExtras, QA_KEYWORD_CHUNKS, QA_KEYWORD_DOCUMENTS, QA_SEMANTIC_CHUNKS, QA_SEMANTIC_DOCUMENTS, QA_UPCOMING_DOCUMENTS,
-  fuseChunkIds, selectSources,
+  ChunkRow, DocumentExtras, NEIGHBOR_SOURCES, NeighborRow, QA_KEYWORD_CHUNKS, QA_KEYWORD_DOCUMENTS, QA_SEMANTIC_CHUNKS, QA_SEMANTIC_DOCUMENTS,
+  QA_UPCOMING_DOCUMENTS, attachNeighbors, fuseChunkIds, selectSources,
 } from './qa-rank';
 import { QaSource, UNFILED_FOLDER, andTsQuery, collapse, isDeadlineQuestion, orTsQuery, qaQueryTerms } from './qa-text';
 
@@ -32,6 +32,16 @@ export interface Retrieval {
 }
 
 interface Ranked { chunkId: string; documentId: string; similarity?: number }
+interface Candidates { keyword: Ranked[]; keywordDocs: string[]; semantic: Ranked[]; semanticDocs: string[]; semanticUsed: boolean }
+
+export function interleave(lists: readonly (readonly string[])[]): string[] {
+  const result: string[] = [];
+  const longest = Math.max(0, ...lists.map((list) => list.length));
+  for (let index = 0; index < longest; index++) {
+    for (const list of lists) if (index < list.length && !result.includes(list[index])) result.push(list[index]);
+  }
+  return result;
+}
 interface FolderNode { id: string; name: string; parentId: string | null }
 
 function fieldsText(raw: unknown, schema: unknown): string | null {
@@ -107,30 +117,17 @@ export class QaRetrievalService {
       WHERE ${Prisma.join(where, ' AND ')}`;
   }
 
-  async retrieve(userId: string, scope: QaScope, query: string): Promise<Retrieval> {
-    const terms = qaQueryTerms(query);
+  async retrieve(userId: string, scope: QaScope, query: string, subQueries: readonly string[] = []): Promise<Retrieval> {
+    const queries = [query, ...subQueries];
     const model = this.ai.embedModel;
-    const [keyword, keywordDocs, upcomingDocs, vector] = await Promise.all([
-      this.keywordChunks(userId, scope, terms),
-      this.keywordDocuments(userId, scope, terms),
-      isDeadlineQuestion(query) ? this.upcomingDocuments(userId, scope) : Promise.resolve([]),
-      model ? this.queryVector(model, query) : Promise.resolve(null),
+    const [lists, upcomingDocs] = await Promise.all([
+      Promise.all(queries.map((text) => this.candidates(userId, scope, text, model))),
+      queries.some(isDeadlineQuestion) ? this.upcomingDocuments(userId, scope) : Promise.resolve([]),
     ]);
-    let semantic: Ranked[] = [];
-    let semanticDocs: string[] = [];
-    let mode: Retrieval['mode'] = 'keyword';
-    if (model && vector) {
-      try {
-        [semantic, semanticDocs] = await Promise.all([
-          this.semanticChunks(userId, scope, model, vector),
-          this.semanticDocuments(userId, scope, model, vector),
-        ]);
-        mode = 'hybrid';
-      } catch {
-        this.logger.warn('Truy vấn vector cho hỏi đáp thất bại; chỉ dùng từ khóa.');
-      }
-    }
-    let order = fuseChunkIds(keyword.map((row) => row.chunkId), semantic.map((row) => row.chunkId));
+    const mode: Retrieval['mode'] = lists.some((list) => list.semanticUsed) ? 'hybrid' : 'keyword';
+    const keywordDocs = interleave(lists.map((list) => list.keywordDocs));
+    const semanticDocs = interleave(lists.map((list) => list.semanticDocs));
+    let order = fuseChunkIds(...lists.flatMap((list) => [list.keyword.map((row) => row.chunkId), list.semantic.map((row) => row.chunkId)]));
     const singleDocument = scope.scope === 'DOCUMENT';
     let documentTruncated = false;
     if (singleDocument) {
@@ -151,10 +148,44 @@ export class QaRetrievalService {
     ])];
     const documentIds = [...new Set([...ranked.map((chunk) => chunk.documentId), ...docList])];
     const extras = await this.extras(userId, documentIds);
-    const sources = selectSources(ranked, docList, extras, {
+    const selected = selectSources(ranked, docList, extras, {
       singleDocument, documentTruncated, topChunks: this.config.qa.topChunks, maxChars: this.config.qa.contextMaxChars,
     });
+    const sources = attachNeighbors(selected, await this.neighbors(userId, selected), this.config.qa.contextMaxChars);
     return { mode, sources };
+  }
+
+  private async candidates(userId: string, scope: QaScope, query: string, model: string | null): Promise<Candidates> {
+    const terms = qaQueryTerms(query);
+    const [keyword, keywordDocs, vector] = await Promise.all([
+      this.keywordChunks(userId, scope, terms),
+      this.keywordDocuments(userId, scope, terms),
+      model ? this.queryVector(model, query) : Promise.resolve(null),
+    ]);
+    if (!model || !vector) return { keyword, keywordDocs, semantic: [], semanticDocs: [], semanticUsed: false };
+    try {
+      const [semantic, semanticDocs] = await Promise.all([
+        this.semanticChunks(userId, scope, model, vector),
+        this.semanticDocuments(userId, scope, model, vector),
+      ]);
+      return { keyword, keywordDocs, semantic, semanticDocs, semanticUsed: true };
+    } catch {
+      this.logger.warn('Truy vấn vector cho hỏi đáp thất bại; chỉ dùng từ khóa.');
+      return { keyword, keywordDocs, semantic: [], semanticDocs: [], semanticUsed: false };
+    }
+  }
+
+  private async neighbors(userId: string, sources: readonly QaSource[]): Promise<NeighborRow[]> {
+    const ids = sources.flatMap((source) => (source.kind === 'chunk' && source.chunkId ? [source.chunkId] : [])).slice(0, NEIGHBOR_SOURCES);
+    if (!ids.length) return [];
+    const rows = await this.prisma.$queryRaw<{ baseId: string; offset: number; chunkId: string; content: string; pageFrom: number | null; pageTo: number | null }[]>`
+      SELECT c."id" AS "baseId", (n."ordinal" - c."ordinal")::int AS "offset", n."id" AS "chunkId", n."content", n."pageFrom", n."pageTo"
+      FROM "DocumentChunk" c
+      JOIN "DocumentChunk" n ON n."versionId" = c."versionId" AND n."documentId" = c."documentId" AND n."userId" = c."userId"
+        AND n."ordinal" IN (c."ordinal" - 1, c."ordinal" + 1)
+      JOIN "Document" d ON d."id" = c."documentId" AND d."userId" = c."userId" AND d."deletedAt" IS NULL AND d."purgedAt" IS NULL
+      WHERE c."userId" = ${userId}::uuid AND c."id" = ANY(${ids}::uuid[])`;
+    return rows.flatMap((row) => (row.offset === -1 || row.offset === 1 ? [{ ...row, offset: row.offset as -1 | 1 }] : []));
   }
 
   private async wholeDocument(userId: string, scope: QaScope, order: string[]): Promise<{ order: string[]; truncated: boolean }> {
