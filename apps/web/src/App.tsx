@@ -7,6 +7,7 @@ import { TrashPage } from './features/trash/TrashPage';
 import { ReviewPage } from './features/review/ReviewPage';
 import { SearchPage } from './features/search/SearchPage';
 import { AskPage } from './features/qa/AskPage';
+import { TasksPage } from './features/tasks/TasksPage';
 import { AppShell } from './components/AppShell';
 import { AuthPage } from './features/auth/AuthPage';
 import { ForgotPasswordPage } from './features/auth/ForgotPasswordPage';
@@ -26,6 +27,7 @@ export function App() {
     <Route path="/" element={session.user ? <AppShell user={session.user}><DocumentsPage key={session.user.id} user={session.user} /></AppShell> : <Navigate to="/login" replace />} />
     <Route path="/search" element={session.user ? <AppShell user={session.user}><SearchPage key={session.user.id} user={session.user} /></AppShell> : <Navigate to="/login" replace />} />
     <Route path="/ask" element={session.user ? <AppShell user={session.user}><AskPage key={session.user.id} user={session.user} /></AppShell> : <Navigate to="/login" replace />} />
+    <Route path="/tasks" element={session.user ? <AppShell user={session.user}><TasksPage key={session.user.id} user={session.user} /></AppShell> : <Navigate to="/login" replace />} />
     <Route path="/review" element={session.user ? <AppShell user={session.user}><ReviewPage key={session.user.id} user={session.user} /></AppShell> : <Navigate to="/login" replace />} />
     <Route path="/trash" element={session.user ? <AppShell user={session.user}><TrashPage key={session.user.id} user={session.user} /></AppShell> : <Navigate to="/login" replace />} />
     <Route path="/account" element={session.user ? <AccountPage user={session.user} /> : <Navigate to="/login" replace />} />

@@ -5,6 +5,7 @@ import { authClient } from '../lib/api';
 import type { User } from '../lib/api';
 import { usePendingReviews } from '../features/review/ReviewPage';
 import { ChatWidget } from '../features/qa/ChatWidget';
+import { useTaskCount } from '../features/tasks/TasksPage';
 import { isTypingTarget } from '../lib/search';
 import { Brand, Icon } from './Brand';
 import './AppShell.css';
@@ -16,6 +17,7 @@ export function AppShell({ user, children }: { user: User; children: ReactNode }
   const location = useLocation();
   const navigate = useNavigate();
   const pending = usePendingReviews(user);
+  const tasks = useTaskCount(user);
   const name = user.displayName || user.email.split('@')[0];
   const initials = name.trim().split(/\s+/).slice(-2).map((part) => part[0]).join('').toLocaleUpperCase('vi');
 
@@ -63,6 +65,7 @@ export function AppShell({ user, children }: { user: User; children: ReactNode }
           <NavLink to="/" end><Icon name="folder" size={17} />Tài liệu</NavLink>
           <NavLink to="/search" className="nav-search" aria-label="Tìm kiếm" title="Tìm kiếm (phím /)"><Icon name="search" size={17} /><span className="nav-label">Tìm kiếm</span></NavLink>
           <NavLink to="/review" aria-label={pending ? `Cần duyệt, ${pending} tài liệu` : 'Cần duyệt'}><Icon name="check" size={17} />Cần duyệt{pending > 0 && <span className="nav-badge">{pending > 99 ? '99+' : pending}</span>}</NavLink>
+          <NavLink to="/tasks" className="nav-tasks" aria-label={tasks.total ? `Việc cần làm, ${tasks.total} việc${tasks.overdue ? `, ${tasks.overdue} quá hạn` : ''}` : 'Việc cần làm'} title="Việc cần làm"><Icon name="calendar" size={17} /><span className="nav-label">Việc cần làm</span>{tasks.total > 0 && <span className={`nav-badge${tasks.overdue > 0 ? ' is-alert' : ''}`}>{tasks.total > 99 ? '99+' : tasks.total}</span>}</NavLink>
           <NavLink to="/trash" className="nav-trash" aria-label="Thùng rác"><Icon name="trash" size={17} /><span className="nav-label">Thùng rác</span></NavLink>
         </nav>
       </div>

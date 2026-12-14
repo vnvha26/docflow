@@ -7,6 +7,7 @@ import { EXTRACT_ATTEMPTS, EXTRACT_PRIORITY } from '../extraction/extract.servic
 import { EXTRACT_PROMPT_VERSION } from '../extraction/extract-text';
 import { OTHER_TYPE } from '../document-types/document-types';
 import { lockUserFiles } from '../database/locks';
+import { ACTION_SCHEDULE_SELECT, activeIntegrations, materializeAction } from '../obligations/obligation-sync';
 import { PrismaService } from '../database/prisma.service';
 import { EMBED_ATTEMPTS, EMBED_PRIORITY, ORGANIZE_ATTEMPTS, ORGANIZE_PRIORITY } from '../organize/embed.service';
 import { parserVersion } from '../parsing/text';
@@ -28,6 +29,7 @@ const EXTRACT_MAX_JOBS = 5;
 const SEARCH_INDEX_BATCH = 500;
 const CHUNK_BACKFILL_DOCUMENTS = 20;
 const ORPHAN_QUESTION_MINUTES = 2;
+const MATERIALIZE_AHEAD_DAYS = 80;
 
 @Injectable()
 export class MaintenanceService {
@@ -330,7 +332,40 @@ export class MaintenanceService {
         LIMIT ${limit})`;
   }
 
-  async runOnce(): Promise<{ trashPurged: number; deleted: number; removed: number; abandoned: number; rewrapped: number; parseQueued: number; parseFailed: number; summaryQueued: number; embedQueued: number; classifyQueued: number; extractQueued: number; searchIndexed: number; questionsFailed: number }> {
+  async materializeActions(limit = 100, now = new Date()): Promise<number> {
+    const rows = await this.prisma.$queryRaw<{ id: string; userId: string }[]>`
+      SELECT a."id", a."userId"
+      FROM "Action" a
+      JOIN "Obligation" o ON o."id" = a."obligationId" AND o."userId" = a."userId"
+      JOIN "Document" d ON d."id" = o."documentId" AND d."userId" = o."userId"
+      WHERE a."recurrence" IS NOT NULL AND a."status" = 'ACTIVE' AND o."status" = 'ACTIVE'
+        AND d."deletedAt" IS NULL AND d."purgedAt" IS NULL
+        AND (a."materializedUntil" IS NULL OR a."materializedUntil" < current_date + ${MATERIALIZE_AHEAD_DAYS}::int)
+      ORDER BY a."materializedUntil" ASC NULLS FIRST, a."id"
+      LIMIT ${limit}`;
+    const byUser = new Map<string, string[]>();
+    for (const row of rows) byUser.set(row.userId, [...(byUser.get(row.userId) ?? []), row.id]);
+    let done = 0;
+    for (const [userId, ids] of byUser) {
+      try {
+        done += await this.prisma.$transaction(async (transaction) => {
+          await lockUserFiles(transaction, userId);
+          const actions = await transaction.action.findMany({
+            where: { userId, id: { in: ids }, status: 'ACTIVE', recurrence: { not: null }, obligation: { status: 'ACTIVE', document: { deletedAt: null, purgedAt: null } } },
+            select: ACTION_SCHEDULE_SELECT,
+          });
+          const integrations = await activeIntegrations(transaction, userId);
+          for (const action of actions) await materializeAction(transaction, action, integrations, now);
+          return actions.length;
+        });
+      } catch {
+        this.logger.warn('Không sinh tiếp được lịch nhắc của một tài khoản; sẽ thử lại ở vòng sau.');
+      }
+    }
+    return done;
+  }
+
+  async runOnce(): Promise<{ trashPurged: number; deleted: number; removed: number; abandoned: number; rewrapped: number; parseQueued: number; parseFailed: number; summaryQueued: number; embedQueued: number; classifyQueued: number; extractQueued: number; searchIndexed: number; questionsFailed: number; actionsMaterialized: number }> {
     const trashPurged = await this.trash.purgeExpired();
     const { deleted } = await this.retention.deletePendingBlobs();
     const removed = await this.retention.sweepPurged();
@@ -343,8 +378,9 @@ export class MaintenanceService {
     const extractQueued = await this.resumeExtractions();
     const searchIndexed = await this.resumeSearchIndex();
     const questionsFailed = await this.resumeQuestions();
+    const actionsMaterialized = await this.materializeActions();
     return {
-      trashPurged, deleted, removed, abandoned, rewrapped, parseQueued: parse.queued, parseFailed: parse.failed, summaryQueued, embedQueued, classifyQueued, extractQueued, searchIndexed, questionsFailed,
+      trashPurged, deleted, removed, abandoned, rewrapped, parseQueued: parse.queued, parseFailed: parse.failed, summaryQueued, embedQueued, classifyQueued, extractQueued, searchIndexed, questionsFailed, actionsMaterialized,
     };
   }
 }

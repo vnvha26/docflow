@@ -1,6 +1,6 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
-import { IsOptional, IsString, MaxLength, ValidateBy, ValidateIf, ValidationOptions } from 'class-validator';
+import { IsIn, IsOptional, IsString, MaxLength, ValidateBy, ValidateIf, ValidationOptions } from 'class-validator';
 import { isTimeZone } from './timezone';
 
 function IsTimeZone(options?: ValidationOptions): PropertyDecorator {
@@ -22,4 +22,8 @@ export class UpdateAccountDto {
   @IsTimeZone({ message: 'Múi giờ không hợp lệ. Chọn một múi giờ trong danh sách.' })
   timezone?: string;
 
+  @ApiPropertyOptional({ enum: ['MINIMAL', 'DETAILED'], description: 'Mức chi tiết của tin nhắc: MINIMAL chỉ gửi loại việc, tiêu đề và hạn; DETAILED thêm số tiền và bên liên quan.' })
+  @ValidateIf((_object: object, value: unknown) => value !== undefined)
+  @IsIn(['MINIMAL', 'DETAILED'], { message: 'Mức chi tiết tin nhắc không hợp lệ.' })
+  notificationDetail?: 'MINIMAL' | 'DETAILED';
 }

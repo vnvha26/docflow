@@ -93,8 +93,31 @@ export function zonedTime(date: string, hour: number, minute: number, timeZone: 
   return new Date(guess - offsetMs(first, zone));
 }
 
-export function reminderAt(due: string, leadMinutes: number, timeZone: string): Date {
-  return new Date(zonedTime(due, REMINDER_HOUR, 0, timeZone).getTime() - leadMinutes * 60_000);
+export type Clock = readonly [hour: number, minute: number];
+export const DEFAULT_CLOCK: Clock = [REMINDER_HOUR, 0];
+const CLOCK = /^([01]\d|2[0-3]):([0-5]\d)$/;
+
+export function parseClock(value: string): Clock | null {
+  const match = CLOCK.exec(value);
+  return match ? [Number(match[1]), Number(match[2])] : null;
+}
+
+export function clockOf(anchorTime: Date | null | undefined): Clock {
+  return anchorTime ? [anchorTime.getUTCHours(), anchorTime.getUTCMinutes()] : DEFAULT_CLOCK;
+}
+
+export function clockTime(clock: Clock): Date {
+  return new Date(Date.UTC(1970, 0, 1, clock[0], clock[1]));
+}
+
+export function formatClock(anchorTime: Date | null | undefined): string | null {
+  if (!anchorTime) return null;
+  const [hour, minute] = clockOf(anchorTime);
+  return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+}
+
+export function reminderAt(due: string, leadMinutes: number, timeZone: string, anchorHour = REMINDER_HOUR, anchorMinute = 0): Date {
+  return new Date(zonedTime(due, anchorHour, anchorMinute, timeZone).getTime() - leadMinutes * 60_000);
 }
 
 export function todayIn(timeZone: string, now: Date): string {

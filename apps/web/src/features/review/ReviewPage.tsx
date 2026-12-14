@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Icon } from '../../components/Brand';
+import { announceTasksChange } from '../../lib/tasks';
 import { ApiError } from '../../lib/api';
 import type { User } from '../../lib/api';
 import { documentTypesApi } from '../../lib/document-types';
@@ -221,6 +222,7 @@ export function ReviewPage({ user }: { user: User }) {
       const reminders = saved.obligations.reduce((total, obligation) => total + obligation.actions.length, 0);
       setNotice(reminders ? `Đã lưu thông tin “${saved.document.title}” và tạo ${reminders} việc cần nhắc.` : `Đã lưu thông tin “${saved.document.title}”.`);
       announceReviewChange();
+      announceTasksChange();
       const wasPending = Boolean(detail.pending);
       const next = wasPending ? nextAfter(detail.document.id) : null;
       await loadQueue();
@@ -242,6 +244,7 @@ export function ReviewPage({ user }: { user: User }) {
       await reviewApi.reject(user.id, detail.document.id, detail.pending.id, detail.pending.revision);
       setNotice(`Đã bỏ gợi ý cho “${detail.document.title}”.`);
       announceReviewChange();
+      announceTasksChange();
       const next = nextAfter(detail.document.id);
       await loadQueue();
       if (next) choose(next); else await loadDetail(detail.document.id);
@@ -260,6 +263,7 @@ export function ReviewPage({ user }: { user: User }) {
       await reviewApi.run(user.id, detail.document.id, draft.typeCode);
       setNotice('AI đang đọc lại tài liệu theo loại bạn chọn…');
       announceReviewChange();
+      announceTasksChange();
       setDraft(null);
       await loadDetail(detail.document.id);
     } catch (failure) {
