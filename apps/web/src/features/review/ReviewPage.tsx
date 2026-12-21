@@ -19,6 +19,7 @@ import { openOriginal } from '../documents/original-file';
 import { MAX_HIGHLIGHT, keywordRanges, splitHighlights } from '../../lib/search';
 import type { Range } from '../../lib/search';
 import { OriginalViewer } from './OriginalViewer';
+import '../documents/documents.css';
 import './review.css';
 
 const message = (failure: unknown, fallback: string) => (failure instanceof Error && failure.message ? failure.message : fallback);
@@ -337,6 +338,34 @@ export function ReviewPage({ user }: { user: User }) {
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
   }, [dirty]);
+
+  const allDone = !selected && !filter && items !== null && items.length === 0 && pendingCount === 0 && !listError;
+
+  if (allDone) {
+    return <section className="review-all-done" aria-labelledby="review-done-title">
+      <header className="review-done-head">
+        <span className="editorial-kicker">NGƯỜI DÙNG XÁC NHẬN</span>
+        <h1 id="review-done-title">Cần duyệt</h1>
+        <p>Kiểm tra lại thông tin DocFlow đọc được đối chiếu với bản gốc. Không có gì trở thành lịch nhắc cho đến khi bạn xác nhận.</p>
+      </header>
+      <div className="documents-empty review-done-card">
+        <span><Icon name="shield" size={24} /></span>
+        <strong>Không còn gì cần duyệt</strong>
+        <p>Khi DocFlow phát hiện số tiền, ngày gia hạn hoặc hạn bảo hành trong tài liệu mới, thông tin sẽ chờ bạn xác nhận tại đây.</p>
+        <div className="review-placeholder-actions">
+          <Link to="/" className="button-secondary">Về danh sách tài liệu</Link>
+          <Link to="/tasks" className="button-secondary">Xem Việc cần làm</Link>
+        </div>
+      </div>
+      {notice && <div className="toast-stack" role="status" aria-live="polite">
+        <div className="toast-card">
+          <span className="toast-icon" aria-hidden="true">✓</span>
+          <div className="toast-body"><p>{notice}</p></div>
+          <button type="button" className="toast-close" aria-label="Đóng thông báo" onClick={() => setNotice('')}><Icon name="close" size={15} /></button>
+        </div>
+      </div>}
+    </section>;
+  }
 
   return <section className={`review-page${selected ? '' : ' is-empty'}`}>
     <aside className="review-list" aria-label="Tài liệu chờ duyệt">

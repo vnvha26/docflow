@@ -69,7 +69,7 @@ export function AppShell({ user, children }: { user: User; children: ReactNode }
           <NavLink to="/trash" className="nav-trash" aria-label="Thùng rác"><Icon name="trash" size={17} /><span className="nav-label">Thùng rác</span></NavLink>
         </nav>
       </div>
-      <div className="header-right"><span className="personal-tag"><span /> Không gian cá nhân</span>
+      <div className="header-right">
         <details ref={menu} className="account-menu">
           <summary aria-label={`Tài khoản ${name}`}><span className="avatar">{initials}</span><span className="menu-name">{name}</span><Icon name="chevron" size={15} /></summary>
           <div className="account-dropdown">
@@ -78,6 +78,12 @@ export function AppShell({ user, children }: { user: User; children: ReactNode }
               <strong>{user.email}</strong>
             </div>
             <div className="account-dropdown-actions">
+              <Link className="account-dropdown-item mobile-only" to="/ask" onClick={() => { if (menu.current) menu.current.open = false; }}>
+                <Icon name="chat" size={16} />Hỏi đáp
+              </Link>
+              <Link className="account-dropdown-item mobile-only" to="/trash" onClick={() => { if (menu.current) menu.current.open = false; }}>
+                <Icon name="trash" size={16} />Thùng rác
+              </Link>
               <Link className="account-dropdown-item" to="/account" onClick={() => { if (menu.current) menu.current.open = false; }}>
                 <Icon name="user" size={16} />Cài đặt tài khoản
               </Link>
@@ -89,7 +95,7 @@ export function AppShell({ user, children }: { user: User; children: ReactNode }
         </details>
       </div>
     </header>
-    <main className="account-main">
+    <main className={`account-main${location.pathname === '/' ? ' is-bleed' : ''}${location.pathname === '/ask' || location.pathname === '/review' ? '' : ' has-fab'}`}>
       {error && <div className="form-alert account-alert" role="alert"><span aria-hidden="true">!</span><p>{error}</p></div>}
       {children}
     </main>

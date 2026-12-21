@@ -16,7 +16,7 @@ export function ChatWidget({ user }: { user: User }) {
   const [docParam, setDocParam] = useState<string | null>(null);
   const [focusTick, setFocusTick] = useState(0);
   const [pending, setPending] = useState(false);
-  const onAskPage = location.pathname === '/ask';
+  const onAskPage = location.pathname === '/ask' || location.pathname === '/review';
 
   useEffect(() => {
     if (onAskPage && open) setOpen(false);

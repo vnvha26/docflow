@@ -15,6 +15,13 @@ export interface FolderResult { folder: Folder; renamed: boolean }
 export interface FolderRow { folder: Folder; depth: number }
 
 export const MAX_FOLDER_DEPTH = 5;
+export const PANE_WIDTH = { min: 200, max: 420, initial: 284, step: 16 } as const;
+
+export function clampPaneWidth(value: unknown): number {
+  const width = typeof value === 'number' ? value : typeof value === 'string' && value.trim() !== '' ? Number(value) : Number.NaN;
+  if (!Number.isFinite(width)) return PANE_WIDTH.initial;
+  return Math.round(Math.min(PANE_WIDTH.max, Math.max(PANE_WIDTH.min, width)));
+}
 export const MAX_FOLDER_NAME = 100;
 export const MAX_FOLDER_PURPOSE = 500;
 export const UNFILED = 'none';
