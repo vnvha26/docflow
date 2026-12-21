@@ -159,25 +159,33 @@ export function SearchPage({ user }: { user: User }) {
 
   return <section className="search-page">
     <header className="search-head">
-      <div>
-        <h1>Tìm kiếm</h1>
-        <p>Gõ có dấu hay không dấu đều được. Chế độ “Thông minh” tìm cả theo ý nghĩa, ví dụ “tiền cọc” ra cả đoạn “đặt cọc”.</p>
-      </div>
+      <span className="editorial-kicker">TÌM MỌI THỨ</span>
+      <h1>Tìm kiếm</h1>
+      <p>Gõ có dấu hay không dấu đều được. Chế độ “Thông minh” tìm cả theo ý nghĩa, ví dụ “tiền cọc” ra cả đoạn “đặt cọc”.</p>
     </header>
 
     <form className="search-bar" role="search" onSubmit={submit}>
-      <Icon name="search" size={19} />
+      <Icon name="search" size={18} />
       <input ref={input} type="search" value={text} maxLength={MAX_QUERY} onChange={(event) => setText(event.target.value)}
-        placeholder="Ví dụ: tiền điện tháng 10, đặt cọc, mã khách hàng PD01…" aria-label="Từ khóa tìm kiếm" enterKeyHint="search" />
-      {text && <button type="button" className="search-clear" onClick={() => { setText(''); update({ q: '' }); input.current?.focus(); }} aria-label="Xóa từ khóa"><Icon name="close" size={16} /></button>}
+        placeholder="hoa don dien, đặt cọc thuê nhà, bảo hành…" aria-label="Từ khóa tìm kiếm" enterKeyHint="search" />
+      {text && <button type="button" className="search-clear" onClick={() => { setText(''); update({ q: '' }); input.current?.focus(); }} aria-label="Xóa từ khóa"><Icon name="close" size={15} /></button>}
       {loading && <span className="spinner spinner-tiny" aria-label="Đang tìm" />}
+      <div className="search-mode" role="radiogroup" aria-label="Cách tìm">
+        {MODES.map(([mode, label, hint]) => <button key={mode} type="button" role="radio" aria-checked={state.mode === mode} title={hint}
+          className={state.mode === mode ? 'is-active' : undefined} onClick={() => update({ mode })}>{label}</button>)}
+      </div>
+      <button type="submit" className="search-submit">Tìm</button>
     </form>
 
     <div className="search-filters">
-      <FilterMenu name="Loại tài liệu" icon="file" value={state.docType || undefined} options={typeOptions}
+      <button type="button" className={`search-more${panel ? ' is-open' : ''}${filterCount ? ' is-active' : ''}`} aria-expanded={panel} aria-controls="search-advanced"
+        onClick={() => setPanel((open) => !open)}>
+        Bộ lọc{filterCount > 0 && <span className="search-count">{filterCount}</span>}<Icon name="chevron" size={14} />
+      </button>
+      <FilterMenu name="Loại" icon="file" value={state.docType || undefined} options={typeOptions}
         currentLabel={docTypeLabel(types, state.docType || undefined)} onChange={(next) => update({ docType: next ?? '' })} />
       <label className={`search-folder${state.folderId ? ' is-active' : ''}`}>
-        <Icon name="folder" size={15} />
+        <Icon name="folder" size={14} />
         <span className="sr-only">Thư mục</span>
         <select value={state.folderId} onChange={(event) => update({ folderId: event.target.value })} aria-label="Thư mục (gồm cả thư mục con)">
           <option value="">Mọi thư mục</option>
@@ -185,10 +193,6 @@ export function SearchPage({ user }: { user: User }) {
           {folderRows.map((row) => <option key={row.folder.id} value={row.folder.id}>{`${'  '.repeat(row.depth)}${row.folder.name}`}</option>)}
         </select>
       </label>
-      <button type="button" className={`search-more${panel ? ' is-open' : ''}${filterCount ? ' is-active' : ''}`} aria-expanded={panel} aria-controls="search-advanced"
-        onClick={() => setPanel((open) => !open)}>
-        Bộ lọc khác{filterCount > 0 && <span className="search-count">{filterCount}</span>}<Icon name="chevron" size={15} />
-      </button>
       {filtered && <button type="button" className="text-button search-reset" onClick={resetFilters}>Bỏ lọc</button>}
       <label className="search-sort">
         <span className="sr-only">Sắp xếp</span>
@@ -196,10 +200,6 @@ export function SearchPage({ user }: { user: User }) {
           {SORTS.filter((value) => searching || value !== 'relevance').map((value) => <option key={value} value={value}>{sortLabels[value]}</option>)}
         </select>
       </label>
-      <div className="search-mode" role="radiogroup" aria-label="Cách tìm">
-        {MODES.map(([mode, label, hint]) => <button key={mode} type="button" role="radio" aria-checked={state.mode === mode} title={hint}
-          className={state.mode === mode ? 'is-active' : undefined} onClick={() => update({ mode })}>{label}</button>)}
-      </div>
     </div>
 
     {chips.length > 0 && <ul className="search-chips" aria-label="Bộ lọc đang bật">
@@ -257,22 +257,25 @@ export function SearchPage({ user }: { user: User }) {
 
     <div className="search-summary" aria-live="polite">
       {error && <p className="search-error" role="alert">{error}</p>}
-      {!error && hasValidationErrors && !panel && <p className="search-error" role="alert">Kiểm tra lại các bộ lọc chưa hợp lệ trong “Bộ lọc khác”.</p>}
+      {!error && hasValidationErrors && !panel && <p className="search-error" role="alert">Kiểm tra lại các bộ lọc chưa hợp lệ trong “Bộ lọc”.</p>}
       {fixes.length > 0 && <p className="search-fixed">Đã tìm cả {fixes.map((fix, index) => <span key={fix.from}>{index > 0 && ', '}<strong>{fix.to}</strong> (thay cho “{fix.from}”)</span>)}.</p>}
       {result?.semanticDegraded && <p className="search-degraded">Tìm theo ý nghĩa tạm thời chưa sẵn sàng — đang hiển thị kết quả theo từ khóa.</p>}
-      {!error && result && <p>{searching
-        ? (items.length ? `${result.totalHint ?? items.length} kết quả cho “${state.q}”` : `Không tìm thấy tài liệu nào cho “${state.q}”.`)
-        : filtered ? (items.length ? `Tài liệu khớp bộ lọc, xếp theo ${sortLabels[sort].toLowerCase()}` : 'Không có tài liệu nào khớp bộ lọc.')
-          : sort === 'newest' ? 'Tài liệu mới tải lên' : `Mọi tài liệu, xếp theo ${sortLabels[sort].toLowerCase()}`}</p>}
-      {!error && result && !items.length && (searching || filtered) && <p className="search-hint">Thử bỏ bớt bộ lọc, gõ ít từ hơn hoặc dùng từ khác.</p>}
+      {!error && result && <div className="search-results-bar">
+        <strong>{searching ? `Kết quả cho “${state.q}”` : filtered ? 'Kết quả lọc' : sort === 'newest' ? 'Tài liệu mới tải lên' : `Mọi tài liệu · ${sortLabels[sort]}`}</strong>
+        <span>{result.totalHint ?? items.length}</span>
+      </div>}
     </div>
 
     {loading && !result && !error && <div className="search-skeleton" aria-hidden="true"><span /><span /><span /></div>}
-    <ol className="search-results">
+    {!error && !loading && result && !items.length && <div className="documents-empty search-empty">
+      <strong>Không có kết quả phù hợp</strong>
+      <p>{searching || filtered ? 'Thử gõ ít từ hơn, bỏ bớt bộ lọc hoặc chuyển sang chế độ Thông minh để tìm theo ý nghĩa.' : 'Tải lên tài liệu đầu tiên để tìm kiếm nhanh theo nội dung, mã số và ý nghĩa.'}</p>
+    </div>}
+    {items.length > 0 && <ol className="search-results">
       {items.map((item) => <SearchCard key={item.document.id} item={item} query={state.q} fixes={fixes} types={types} folders={folders}
         onOpen={() => setPreviewOf(item.document)} onSummary={() => setSummaryOf(item.document)}
         onFilterFolder={(folderId) => update({ folderId })} />)}
-    </ol>
+    </ol>}
     {result?.nextCursor && <button type="button" className="button-secondary search-load" onClick={() => void loadMore()} disabled={more}>
       {more ? 'Đang tải…' : 'Xem thêm kết quả'}
     </button>}

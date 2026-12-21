@@ -92,17 +92,17 @@ export function TrashPage({ user }: { user: User }) {
   const showSkeleton = loading && !items.length && !error;
 
   return <>
-    <section className="profile-card documents-card trash-card" aria-labelledby="trash-title">
-      <div className="profile-heading">
-        <div><span className="auth-kicker">THÙNG RÁC</span><h2 id="trash-title">Mục đã xóa</h2></div>
-        <span className="profile-icon"><Icon name="trash" size={22} /></span>
-      </div>
-      <div className="trash-bar">
-        <p>Mục đã xóa được giữ {TRASH_DAYS} ngày rồi tự xóa vĩnh viễn.</p>
+    <section className="trash-page" aria-labelledby="trash-title">
+      <header className="trash-head">
+        <div>
+          <span className="editorial-kicker">THÙNG RÁC</span>
+          <h1 id="trash-title">Mục đã xóa</h1>
+          <p>Mục đã xóa được giữ {TRASH_DAYS} ngày rồi tự xóa vĩnh viễn.</p>
+        </div>
         <button type="button" className="action-button bulk-danger" disabled={!items.length} onClick={() => setConfirm({ kind: 'empty' })}>
           <Icon name="trash" size={15} />Dọn sạch thùng rác…
         </button>
-      </div>
+      </header>
       {error && <div className="form-alert documents-alert" role="alert"><span aria-hidden="true">!</span><p>{error}</p></div>}
       {showSkeleton && <ul className="trash-list skeleton-list" aria-hidden="true">
         {SKELETON_ROWS.map((width, index) => <li key={index} className="trash-row skeleton-row">

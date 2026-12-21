@@ -56,7 +56,14 @@ export function AskPage({ user }: { user: User }) {
     setParams(next);
   }, [setParams]);
 
-  return <AskWorkspace user={user} variant="page" activeId={activeId} docParam={docParam} onSelect={select} />;
+  return <section className="ask-page-wrap" aria-labelledby="ask-page-title">
+    <header className="ask-page-head">
+      <span className="editorial-kicker">TRỢ LÝ TÀI LIỆU</span>
+      <h1 id="ask-page-title">Hỏi đáp</h1>
+      <p>Câu trả lời chỉ dựa trên tài liệu của bạn, kèm trích dẫn để bạn kiểm tra lại.</p>
+    </header>
+    <AskWorkspace user={user} variant="page" activeId={activeId} docParam={docParam} onSelect={select} />
+  </section>;
 }
 
 export function AskWorkspace({ user, variant, activeId, docParam, focusTick = 0, onSelect, onClose, onNavigate, onPendingChange }: AskWorkspaceProps) {
@@ -394,12 +401,11 @@ export function AskWorkspace({ user, variant, activeId, docParam, focusTick = 0,
         </button>
         {detail
           ? <div className="ask-title">
-            {popup ? <strong title={detail.conversation.title}>{detail.conversation.title}</strong> : <h1 title={detail.conversation.title}>{detail.conversation.title}</h1>}
+            {popup ? <strong title={detail.conversation.title}>{detail.conversation.title}</strong> : <h2 title={detail.conversation.title}>{detail.conversation.title}</h2>}
             <span className={`ask-scope${unavailable ? ' is-gone' : ''}`}>{scopeText(detail.conversation.scope)}{unavailable ? ' · đang ở Thùng rác' : ''}</span>
           </div>
           : <div className="ask-title">
-            {popup ? <strong>Hỏi đáp tài liệu</strong> : <h1>Hỏi đáp tài liệu</h1>}
-            {!popup && <p>Câu trả lời chỉ dựa trên tài liệu của bạn, kèm trích dẫn để bạn kiểm tra lại.</p>}
+            {popup ? <strong>Hỏi đáp tài liệu</strong> : <h2>Cuộc trò chuyện mới</h2>}
           </div>}
         {popup && <div className="ask-head-actions">
           {detail && <button type="button" className="ask-icon-btn" onClick={() => open(null)} aria-label="Cuộc trò chuyện mới" title="Cuộc trò chuyện mới"><Icon name="chat" size={16} /></button>}

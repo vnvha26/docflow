@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ChangeEvent, DragEvent } from 'react';
+import type { ChangeEvent, CSSProperties, DragEvent } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Icon } from '../../components/Brand';
 import { ApiError, StaleSessionError } from '../../lib/api';
@@ -13,7 +13,7 @@ import { docTypeLabel, docTypeOptions, documentTypesApi, typeName } from '../../
 import type { DocumentTypeInfo } from '../../lib/document-types';
 import { sha256Hex } from '../../lib/duplicates';
 import type { DuplicateCheck, DuplicateChoice } from '../../lib/duplicates';
-import { canCreateIn, childrenOf, foldersApi, MAX_FOLDER_DEPTH, moveProblem, pathLabel, pathOf, UNFILED } from '../../lib/folders';
+import { canCreateIn, childrenOf, clampPaneWidth, foldersApi, MAX_FOLDER_DEPTH, moveProblem, pathLabel, pathOf, UNFILED } from '../../lib/folders';
 import type { Folder, FolderTree } from '../../lib/folders';
 import { movesNotice, newMoves, organizeApi, reviewRows, runNotice, undoNotice } from '../../lib/organize';
 import type { OrganizeView, RecentMove } from '../../lib/organize';
@@ -36,6 +36,8 @@ import { SummaryDialog } from './SummaryDialog';
 import { FilterMenu, StateFilterMenu, TypeFilterMenu } from './TypeFilterMenu';
 import { useMarquee } from './useMarquee';
 import './documents.css';
+
+const PANE_WIDTH_KEY = 'docflow-folder-pane-width';
 
 const dateFormat = new Intl.DateTimeFormat('vi-VN', { dateStyle: 'full', timeStyle: 'short' });
 const timeOnly = new Intl.DateTimeFormat('vi-VN', { hour: '2-digit', minute: '2-digit' });
@@ -116,6 +118,11 @@ export function DocumentsPage({ user }: { user: User }) {
   const [docState, setDocState] = useState<DocumentStateFilter | undefined>(undefined);
   const [types, setTypes] = useState<DocumentTypeInfo[]>([]);
   const [organize, setOrganize] = useState<OrganizeView | null>(null);
+  const [organizeOpen, setOrganizeOpen] = useState(false);
+  const organizeWrap = useRef<HTMLDivElement>(null);
+  const [paneWidth, setPaneWidth] = useState(() => {
+    try { return clampPaneWidth(localStorage.getItem(PANE_WIDTH_KEY)); } catch { return clampPaneWidth(null); }
+  });
   const [zoneOver, setZoneOver] = useState(false);
   const [autoNotice, setAutoNotice] = useState('');
   const [autoMoved, setAutoMoved] = useState<string[] | null>(null);
@@ -140,7 +147,6 @@ export function DocumentsPage({ user }: { user: User }) {
   const autoInput = useRef<HTMLInputElement>(null);
   const queue = useRef(Promise.resolve());
   const currentUser = useRef(user.id);
-  const name = user.displayName || user.email.split('@')[0];
 
   const select = useCallback((next: string) => {
     setParams(next === ALL ? {} : { folder: next });
@@ -216,6 +222,22 @@ export function DocumentsPage({ user }: { user: User }) {
 
   const organizing = (organize?.waiting ?? 0) > 0 || documents.some((item) => item.organizing);
   const showBox = Boolean(organize && (organize.waiting > 0 || organize.review.length > 0 || organize.recent.length > 0));
+  const organizeCount = reviewRows(organize).length;
+
+  useEffect(() => {
+    if (!organizeOpen) return;
+    function close(event: Event) {
+      if (event instanceof KeyboardEvent ? event.key === 'Escape' : !organizeWrap.current?.contains(event.target as Node)) setOrganizeOpen(false);
+    }
+    window.addEventListener('pointerdown', close);
+    window.addEventListener('keydown', close);
+    return () => { window.removeEventListener('pointerdown', close); window.removeEventListener('keydown', close); };
+  }, [organizeOpen]);
+
+  const resizePane = useCallback((width: number, commit: boolean) => {
+    setPaneWidth(width);
+    if (commit) { try { localStorage.setItem(PANE_WIDTH_KEY, String(width)); } catch { return; } }
+  }, []);
   useEffect(() => {
     if (!organizing) return;
     const tick = () => { if (!window.document.hidden) refreshOrganize(); };
@@ -420,7 +442,7 @@ export function DocumentsPage({ user }: { user: User }) {
     event.target.value = '';
   }
 
-  function dropAuto(event: DragEvent<HTMLButtonElement>) {
+  function dropAuto(event: DragEvent<HTMLElement>) {
     if (!hasFiles(event)) return;
     event.preventDefault();
     event.stopPropagation();
@@ -499,6 +521,8 @@ export function DocumentsPage({ user }: { user: User }) {
   function drop(event: DragEvent<HTMLDivElement>) {
     if (!hasFiles(event)) return;
     event.preventDefault();
+    event.stopPropagation();
+    setZoneOver(false);
     setDragging(false);
     enqueue(Array.from(event.dataTransfer.files));
   }
@@ -755,68 +779,83 @@ export function DocumentsPage({ user }: { user: User }) {
         : { title: 'Chưa có tài liệu nào', hint: 'Bấm “Tải tài liệu” hoặc kéo thả hợp đồng, hóa đơn, giấy bảo hành vào đây để bắt đầu.' };
 
   return <>
-    <section className="profile-card documents-card" aria-labelledby="documents-title">
-      <div className="workspace-head">
-        <div className="workspace-greeting">
-          <h1 id="documents-title">Chào {name}<span>.</span></h1>
-          <p>Hợp đồng, hóa đơn và giấy tờ quan trọng — mã hóa trước khi lưu, tự tóm tắt và sắp xếp gọn.</p>
-        </div>
-        {usage && <div className="mobile-storage" aria-label={`Đã dùng ${formatBytes(usage.encryptedBytes)} trên ${formatBytes(usage.quotaBytes)}`}>
-          <Icon name="lock" size={14} />
-          <strong>{formatBytes(usage.encryptedBytes)}</strong>
-          <span>/ {formatBytes(usage.quotaBytes)}</span>
-        </div>}
-      </div>
-
-      <div className={`library${showBox ? ' with-organize' : ''}`}>
+    <section className="documents-workspace" aria-labelledby="documents-title">
+      <div className="library" style={{ '--pane-width': `${paneWidth}px` } as CSSProperties}>
         <FolderPane tree={tree} view={view} usage={usage} onSelect={select} onCreate={() => setDialog({ kind: 'create', parentId: mayNest ? openFolder?.id ?? null : null })}
           accepts={accepts} onDrop={dropOn} onDragFolder={(id) => setDrag(id ? { kind: 'folder', ids: [id] } : null)}
-          onAction={folderAction} mayNest={(id) => canCreateIn(folders, id)} />
+          onAction={folderAction} mayNest={(id) => canCreateIn(folders, id)} width={paneWidth} onResize={resizePane} />
         <div className={`library-main${dragging ? ' dragging' : ''}`}
           onDragOver={(event) => { if (!hasFiles(event)) return; event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; setDragging(true); }}
           onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false); }}
           onDrop={drop}>
-          <div className="library-bar">
-            <nav className="folder-crumbs" aria-label="Vị trí">
+          <header className="library-head">
+            <div className="library-head-copy">
               {openFolder
-                ? <>
+                ? <nav className="folder-crumbs" aria-label="Vị trí">
                   <button type="button" className="text-button" onClick={() => select(ALL)}>Tất cả tài liệu</button>
-                  {path.map((folder, index) => <span key={folder.id}><i aria-hidden="true">›</i>
-                    {index === path.length - 1 ? <strong aria-current="page">{folder.name}</strong> : <button type="button" className="text-button" onClick={() => select(folder.id)}>{folder.name}</button>}
+                  {path.slice(0, -1).map((folder) => <span key={folder.id}><i aria-hidden="true">›</i>
+                    <button type="button" className="text-button" onClick={() => select(folder.id)}>{folder.name}</button>
                   </span>)}
-                </>
-                : <strong aria-current="page">{viewLabel}</strong>}
-            </nav>
-            {openFolder && <ActionMenu label={`Tùy chọn cho thư mục ${openFolder.name}`} actions={[
-              { label: 'Thư mục con mới…', onSelect: () => setDialog({ kind: 'create', parentId: openFolder.id }), disabled: !mayNest, hint: mayNest ? undefined : `Thư mục chỉ được lồng tối đa ${MAX_FOLDER_DEPTH} cấp.` },
-              { label: 'Sửa tên và mục đích…', onSelect: () => setDialog({ kind: 'edit', folder: openFolder }) },
-              { label: 'Chuyển tới…', onSelect: () => setDialog({ kind: 'move-folder', folder: openFolder }) },
-              { label: 'Xóa thư mục', onSelect: () => deleteNow(removeFolder(openFolder)), danger: true, hint: 'Thư mục và mọi thứ bên trong vào thùng rác; khôi phục được trong 30 ngày.' },
-            ]} />}
-            {view === UNFILED && (tree?.unfiledCount ?? 0) > 0 && <button type="button" className="button-secondary auto-upload-compact"
-              disabled={runningOrganize || organizing} onClick={() => void runOrganizeNow()}
-              title="Đọc và xếp các tài liệu đang ở Chưa phân loại vào thư mục phù hợp">
-              {runningOrganize ? 'Đang xếp…' : 'Tự phân loại'}
-            </button>}
-            {openFolder && <button type="button" className="button-secondary auto-upload-compact" onClick={() => autoInput.current?.click()}
-              title="Tải tệp ra ngoài cùng để DocFlow tự đọc và xếp vào thư mục phù hợp">
-              <Icon name="upload" size={15} />Tự phân loại…
-            </button>}
-            <button type="button" className="button-primary upload-button" onClick={() => input.current?.click()}>
-              <Icon name="upload" size={16} />{openFolder ? 'Tải vào đây' : 'Tải tài liệu'}
+                </nav>
+                : null}
+              <div className="library-title-row">
+                <h1 id="documents-title">{openFolder ? openFolder.name : viewLabel}</h1>
+                {openFolder && <ActionMenu label={`Tùy chọn cho thư mục ${openFolder.name}`} actions={[
+                  { label: 'Thư mục con mới…', onSelect: () => setDialog({ kind: 'create', parentId: openFolder.id }), disabled: !mayNest, hint: mayNest ? undefined : `Thư mục chỉ được lồng tối đa ${MAX_FOLDER_DEPTH} cấp.` },
+                  { label: 'Sửa tên và mục đích…', onSelect: () => setDialog({ kind: 'edit', folder: openFolder }) },
+                  { label: 'Chuyển tới…', onSelect: () => setDialog({ kind: 'move-folder', folder: openFolder }) },
+                  { label: 'Xóa thư mục', onSelect: () => deleteNow(removeFolder(openFolder)), danger: true, hint: 'Thư mục và mọi thứ bên trong vào thùng rác; khôi phục được trong 30 ngày.' },
+                ]} />}
+              </div>
+              {openFolder?.purpose && <p className="library-subtitle" title={openFolder.purpose}>{openFolder.purpose}</p>}
+            </div>
+            <div className="library-head-side">
+              {showBox && organize && <div className="organize-trigger-wrap" ref={organizeWrap}>
+                <button type="button" className={`organize-trigger${organizeOpen ? ' is-open' : ''}${organizeCount ? ' has-items' : ''}`}
+                  aria-expanded={organizeOpen} aria-haspopup="dialog" onClick={() => setOrganizeOpen((value) => !value)}
+                  aria-label={organizeCount ? `Tự phân loại: ${organizeCount} tệp chờ bạn xác nhận` : organize.waiting ? `Tự phân loại: đang xử lý ${organize.waiting} tệp` : 'Tự phân loại: xem các tệp vừa được xếp'}
+                  title="Xem và xác nhận các tệp DocFlow tự xếp vào thư mục">
+                  <Icon name="folder" size={16} />
+                  <span>{organizeCount > 0 ? 'Chờ phân loại' : organize.waiting > 0 ? 'Đang phân loại' : 'Vừa phân loại'}</span>
+                  {organizeCount > 0 && <span className="organize-trigger-badge">{organizeCount > 99 ? '99+' : organizeCount}</span>}
+                  {organizeCount === 0 && organize.waiting > 0 && <span className="organize-trigger-dot" aria-hidden="true" />}
+                </button>
+                <div className={`organize-popover${organizeOpen ? ' is-open' : ''}`} role="dialog" aria-label="Tự phân loại" hidden={!organizeOpen}>
+                  <OrganizeBox key={user.id} userId={user.id} view={organize} folders={folders} onInspect={inspectOrganizeItem} onChanged={organizeChanged} onClose={() => setOrganizeOpen(false)} />
+                </div>
+              </div>}
+              {usage && <div className="mobile-storage" aria-label={`Đã dùng ${formatBytes(usage.encryptedBytes)} trên ${formatBytes(usage.quotaBytes)}`}>
+                <Icon name="lock" size={13} />
+                <strong>{formatBytes(usage.encryptedBytes)}</strong>
+                <span>/ {formatBytes(usage.quotaBytes)}</span>
+              </div>}
+              {view === UNFILED && (tree?.unfiledCount ?? 0) > 0 && <button type="button" className="button-secondary auto-upload-compact"
+                disabled={runningOrganize || organizing} onClick={() => void runOrganizeNow()}
+                title="Đọc và xếp các tài liệu đang ở Chưa phân loại vào thư mục phù hợp">
+                {runningOrganize ? 'Đang xếp…' : 'Tự phân loại tất cả'}
+              </button>}
+            </div>
+          </header>
+
+          <div className={`organize-drop${zoneOver ? ' over' : ''}`}
+            onDragOver={(event) => { if (!hasFiles(event)) return; event.preventDefault(); event.stopPropagation(); event.dataTransfer.dropEffect = 'copy'; setDragging(false); setZoneOver(true); }}
+            onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setZoneOver(false); }}
+            onDrop={openFolder ? drop : dropAuto}>
+            <span className="organize-drop-icon" aria-hidden="true"><Icon name="upload" size={17} /></span>
+            <div className="organize-drop-copy">
+              <strong>{openFolder ? `Kéo thả tệp vào “${openFolder.name}”` : 'Kéo thả tệp vào đây'}</strong>
+              <small>PDF, Word, văn bản, Markdown, ảnh · tối đa {MAX_UPLOAD_MB} MB · mã hóa trước khi lưu · {openFolder ? 'lưu thẳng vào thư mục này' : 'tự đọc và gợi ý thư mục'}</small>
+            </div>
+            {!openFolder
+              ? <button type="button" className="text-button organize-alt-link" onClick={() => input.current?.click()}>Tải lên không tự phân loại</button>
+              : <button type="button" className="text-button organize-alt-link" onClick={() => autoInput.current?.click()}>Tải lên &amp; tự phân loại</button>}
+            <button type="button" className="button-primary upload-button" onClick={() => (openFolder ? input.current?.click() : autoInput.current?.click())}>
+              Chọn tệp
             </button>
             <input ref={input} type="file" multiple hidden accept={ACCEPT_ATTRIBUTE} onChange={choose} />
             <input ref={autoInput} type="file" multiple hidden accept={ACCEPT_ATTRIBUTE} onChange={chooseAuto} />
           </div>
-          {openFolder?.purpose && <p className="folder-purpose">{openFolder.purpose}</p>}
-          {!openFolder && <button type="button" className={`organize-drop${zoneOver ? ' over' : ''}`} onClick={() => autoInput.current?.click()}
-            onDragOver={(event) => { if (!hasFiles(event)) return; event.preventDefault(); event.stopPropagation(); event.dataTransfer.dropEffect = 'copy'; setDragging(false); setZoneOver(true); }}
-            onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setZoneOver(false); }}
-            onDrop={dropAuto}>
-            <span className="organize-drop-icon" aria-hidden="true"><Icon name="upload" size={20} /></span>
-            <span><strong>Tải lên &amp; tự phân loại</strong><small>Kéo thả tệp vào đây hoặc bấm để chọn. DocFlow đọc xong sẽ xếp vào thư mục phù hợp; chỗ chưa chắc sẽ hỏi bạn.</small></span>
-          </button>}
-          <p className="upload-note"><Icon name="shield" size={14} />PDF, DOCX, TXT, Markdown hoặc ảnh · tối đa {MAX_UPLOAD_MB} MB mỗi tệp · mã hóa trước khi lưu</p>
+
           {uploadSummary && <div className={`upload-summary tone-${uploadSummary.tone}`} role="status" aria-live="polite">
             {uploadSummary.tone === 'busy' ? <span className="spinner spinner-small" /> : <span className="upload-summary-icon" aria-hidden="true">{uploadSummary.tone === 'done' ? '✓' : '!'}</span>}
             <div>
@@ -826,16 +865,23 @@ export function DocumentsPage({ user }: { user: User }) {
             </div>
           </div>}
           {error && <div className="form-alert documents-alert" role="alert"><span aria-hidden="true">!</span><p>{error}</p></div>}
-          {(documents.length > 0 || filtered) && <div className="document-filters" role="group" aria-label="Lọc tài liệu">
-            {types.length > 0 && <FilterMenu name="Loại tài liệu" icon="folder" value={docType} options={docTypeOptions(types)}
-              currentLabel={docTypeLabel(types, docType)} onChange={setDocType} />}
-            <TypeFilterMenu value={fileType} onChange={setFileType} />
-            <StateFilterMenu value={docState} onChange={setDocState} />
-            {filtered && <button type="button" className="text-button search-reset" onClick={() => { setFileType(undefined); setDocType(undefined); setDocState(undefined); }}>Bỏ lọc</button>}
-            <select className="filter-select sort-select" aria-label="Sắp xếp" value={sort} onChange={(event) => setSort(event.target.value as DocumentSort)}>
-              {(Object.keys(sortLabels) as DocumentSort[]).map((key) => <option key={key} value={key}>{sortLabels[key]}</option>)}
-            </select>
-          </div>}
+
+          <div className="library-section-bar">
+            <div className="library-section-title">
+              <h2>{filtered ? 'Kết quả lọc' : 'Gần đây'}</h2>
+              <span className="library-section-count">{documents.length}</span>
+            </div>
+            {(documents.length > 0 || filtered) && <div className="document-filters" role="group" aria-label="Lọc tài liệu">
+              {types.length > 0 && <FilterMenu name="Loại" icon="folder" value={docType} options={docTypeOptions(types)}
+                currentLabel={docTypeLabel(types, docType)} onChange={setDocType} />}
+              <TypeFilterMenu value={fileType} onChange={setFileType} />
+              <StateFilterMenu value={docState} onChange={setDocState} />
+              {filtered && <button type="button" className="text-button search-reset" onClick={() => { setFileType(undefined); setDocType(undefined); setDocState(undefined); }}>Bỏ lọc</button>}
+              <select className="filter-select sort-select" aria-label="Sắp xếp" value={sort} onChange={(event) => setSort(event.target.value as DocumentSort)}>
+                {(Object.keys(sortLabels) as DocumentSort[]).map((key) => <option key={key} value={key}>{sortLabels[key]}</option>)}
+              </select>
+            </div>}
+          </div>
           {showBar && <div className="bulk-bar" role="group" aria-label="Thao tác với tài liệu đã chọn">
             <strong>Đã chọn {chosen.length} tài liệu</strong>
             {chosenUnfiled.length > 0 && <button type="button" className="action-button" disabled={runningOrganize}
@@ -966,7 +1012,6 @@ export function DocumentsPage({ user }: { user: User }) {
             {cursor && <button type="button" className="button-secondary" onClick={loadMore} disabled={loading}>Tải thêm</button>}
           </div>}
         </div>
-        {showBox && organize && <OrganizeBox key={user.id} userId={user.id} view={organize} folders={folders} onInspect={inspectOrganizeItem} onChanged={organizeChanged} />}
       </div>
       {questions.length > 0 && !uploads.some(isRunning) && <DuplicateDialog key={questions.map((question) => question.key).join(',')} questions={questions} onSubmit={answer} />}
       {previewOf && <OriginalPreviewModal key={previewOf.id} document={previewOf} userId={user.id} onSummary={() => setSummaryOf(previewOf)} onClose={() => setPreviewOf(null)} />}

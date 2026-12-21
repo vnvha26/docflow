@@ -163,21 +163,22 @@ export function TasksPage({ user }: { user: User }) {
     onPick={setPicking} onEdit={setEditing} onPause={pause} />;
 
   return <>
-    <section className="profile-card documents-card tasks-card" aria-labelledby="tasks-title">
-      <div className="profile-heading">
-        <div><span className="auth-kicker">NHẮC VIỆC</span><h2 id="tasks-title">Việc cần làm</h2></div>
-        <span className="profile-icon"><Icon name="calendar" size={22} /></span>
-      </div>
+    <section className="tasks-page" aria-labelledby="tasks-title">
+      <header className="tasks-head">
+        <span className="editorial-kicker">LỊCH NHẮC HẠN</span>
+        <h1 id="tasks-title">Việc cần làm</h1>
+        <p>Mọi khoản thanh toán, gia hạn và hạn bảo hành bạn đã xác nhận, xếp theo thứ tự cần chú ý.</p>
+      </header>
+      {summary && <dl className="tasks-stats">
+        <div className={`tasks-stat-overdue${summary.overdue ? ' is-alert' : ''}`}><dt>QUÁ HẠN</dt><dd>{summary.overdue}</dd></div>
+        <div className="tasks-stat-soon"><dt>TRONG 7 NGÀY</dt><dd>{summary.dueThisWeek}</dd></div>
+        <div className="tasks-stat-money"><dt>CẦN TRẢ TUẦN NÀY</dt><dd>{totalsLabel(summary.totalsByCurrency)}</dd></div>
+      </dl>}
       <div className="tasks-top">
         <div className="tasks-tabs" role="tablist" aria-label="Chế độ xem">
           <button type="button" role="tab" aria-selected={tab === 'week'} className={tab === 'week' ? 'is-active' : ''} onClick={() => setView({ tab: null })}>Tuần này</button>
           <button type="button" role="tab" aria-selected={tab === 'timeline'} className={tab === 'timeline' ? 'is-active' : ''} onClick={() => setView({ tab: 'timeline' })}>Timeline</button>
         </div>
-        {summary && <dl className="tasks-stats">
-          <div className={summary.overdue ? 'is-alert' : ''}><dt>Quá hạn</dt><dd>{summary.overdue}</dd></div>
-          <div><dt>Trong 7 ngày</dt><dd>{summary.dueThisWeek}</dd></div>
-          <div className="tasks-stat-money"><dt>Cần trả tuần này</dt><dd>{totalsLabel(summary.totalsByCurrency)}</dd></div>
-        </dl>}
       </div>
       {summary && !summary.hasChannel && shouldSuggestTelegram(channels, summary.overdue + summary.dueThisWeek + (tab === 'timeline' && range === 'done' ? 0 : items.length)) && <p className="tasks-hint"><Icon name="bell" size={15} />Chưa có kênh nhận nhắc hạn. <Link to="/account#notifications">Liên kết Telegram để nhận nhắc hạn →</Link></p>}
       {summary && !summary.hasChannel && channels?.telegram.configured && channels.telegram.linked && <p className="tasks-hint"><Icon name="bell" size={15} />Nhắc qua Telegram đang tạm tắt. <Link to="/account#notifications">Bật lại trong Cài đặt →</Link></p>}

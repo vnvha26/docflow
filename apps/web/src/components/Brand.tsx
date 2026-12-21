@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 export function Brand({ inverse = false }: { inverse?: boolean }) {
   return <Link className={`brand${inverse ? ' brand-inverse' : ''}`} to="/" aria-label="DocFlow — Trang chủ">
     <span className="brand-symbol" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none"><path d="M9 5h10l6 6v16H9z" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round"/><path d="M19 5v7h6M13 17h8m-8 5h5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"/></svg></span>
-    <span>Doc<span className="brand-light">Flow</span><span className="brand-period">.</span></span>
+    <span>Doc<span className="brand-light">Flow</span></span>
   </Link>;
 }
 

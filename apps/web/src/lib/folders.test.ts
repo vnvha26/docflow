@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { canCreateIn, childrenOf, depthOf, flattenTree, folderNameProblem, heightOf, moveProblem, pathLabel, pathOf } from './folders.ts';
+import { canCreateIn, childrenOf, clampPaneWidth, PANE_WIDTH, depthOf, flattenTree, folderNameProblem, heightOf, moveProblem, pathLabel, pathOf } from './folders.ts';
 import type { Folder } from './folders.ts';
 
 const folder = (id: string, parentId: string | null, name = id): Folder => ({
@@ -59,4 +59,15 @@ test('folder names: required, at most 100 characters, no slashes', () => {
   assert.match(folderNameProblem('x'.repeat(101)) ?? '', /100 ký tự/);
   assert.match(folderNameProblem('a/b') ?? '', /\//);
   assert.match(folderNameProblem('a\\b') ?? '', /\//);
+});
+
+test('clampPaneWidth keeps the folder pane between its limits and falls back on bad input', () => {
+  assert.equal(clampPaneWidth(300), 300);
+  assert.equal(clampPaneWidth(120), PANE_WIDTH.min);
+  assert.equal(clampPaneWidth(900), PANE_WIDTH.max);
+  assert.equal(clampPaneWidth('260.6'), 261);
+  assert.equal(clampPaneWidth(null), PANE_WIDTH.initial);
+  assert.equal(clampPaneWidth(''), PANE_WIDTH.initial);
+  assert.equal(clampPaneWidth('rộng'), PANE_WIDTH.initial);
+  assert.equal(clampPaneWidth(Number.POSITIVE_INFINITY), PANE_WIDTH.initial);
 });

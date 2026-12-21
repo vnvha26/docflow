@@ -17,10 +17,12 @@ export function AccountPage({ user }: { user: User }) {
   }, [location.hash]);
 
   return <AppShell user={user}>
-    <div className="page-heading"><span className="eyebrow"><span /> CÀI ĐẶT</span><h1>Tài khoản<span>.</span></h1></div>
-    <ProfileSettings key={user.id} user={user} />
-    <NotificationSettings key={`notify:${user.id}`} user={user} />
-    <PasswordSettings onChanged={() => setSessionsVersion((version) => version + 1)} />
-    <SessionPanel key={`${user.id}:${sessionsVersion}`} />
+    <div className="account-settings-wrap">
+      <div className="page-heading"><span className="editorial-kicker">CÀI ĐẶT</span><h1>Tài khoản</h1></div>
+      <ProfileSettings key={user.id} user={user} />
+      <NotificationSettings key={`notify:${user.id}`} user={user} />
+      <PasswordSettings onChanged={() => setSessionsVersion((version) => version + 1)} />
+      <SessionPanel key={`${user.id}:${sessionsVersion}`} />
+    </div>
   </AppShell>;
 }

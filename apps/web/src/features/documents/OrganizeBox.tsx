@@ -14,6 +14,7 @@ interface Props {
   folders: Folder[];
   onInspect: (item: { id: string; title: string }) => void;
   onChanged: (message: string) => void;
+  onClose?: () => void;
 }
 
 const VISIBLE_ROWS = 5;
@@ -33,7 +34,7 @@ function useFiveRows(deps: unknown[]) {
   return list;
 }
 
-export function OrganizeBox({ userId, view, folders, onInspect, onChanged }: Props) {
+export function OrganizeBox({ userId, view, folders, onInspect, onChanged, onClose }: Props) {
   const rows = reviewRows(view);
   const [choices, setChoices] = useState<Record<string, RowChoice>>({});
   const [names, setNames] = useState<Record<string, string>>({});
@@ -102,10 +103,12 @@ export function OrganizeBox({ userId, view, folders, onInspect, onChanged }: Pro
         {expanded && rows.length > 1 && <button type="button" className="text-button organize-batch" disabled={busy} onClick={toggleAll}>
           {allSkipped ? 'Theo gợi ý' : 'Bỏ qua hết'}
         </button>}
-        <button type="button" className={`organize-collapse${expanded ? ' open' : ''}`} aria-expanded={expanded}
-          aria-label={expanded ? 'Thu gọn bảng phân loại' : 'Mở rộng bảng phân loại'} onClick={() => setExpanded((value) => !value)}>
-          <Icon name="chevron" size={16} />
-        </button>
+        {onClose
+          ? <button type="button" className="organize-collapse" aria-label="Đóng bảng phân loại" title="Đóng (Esc)" onClick={onClose}><Icon name="close" size={16} /></button>
+          : <button type="button" className={`organize-collapse${expanded ? ' open' : ''}`} aria-expanded={expanded}
+            aria-label={expanded ? 'Thu gọn bảng phân loại' : 'Mở rộng bảng phân loại'} onClick={() => setExpanded((value) => !value)}>
+            <Icon name="chevron" size={16} />
+          </button>}
       </div>
     </header>
     {view.waiting > 0 && <p className="organize-waiting"><span className="spinner spinner-tiny" /> Đang đọc và phân loại {view.waiting} tệp…</p>}
