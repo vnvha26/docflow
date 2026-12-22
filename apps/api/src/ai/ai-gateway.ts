@@ -157,6 +157,25 @@ export class AiGateway {
       const retryable = response.status >= 500 || RETRYABLE_STATUS.has(response.status);
       throw new AiError(retryable ? 'AI_UNAVAILABLE' : 'AI_REQUEST_REJECTED', `HTTP ${response.status}`);
     }
+    if (!(response.headers.get('content-type') ?? '').includes('text/event-stream')) {
+      let body: string;
+      try {
+        body = await response.text();
+      } catch {
+        if (signal?.aborted) throw signal.reason;
+        throw new AiError('AI_UNAVAILABLE', timeout.aborted ? `quá ${this.config.timeoutMs} ms` : 'mất kết nối khi đọc trả lời');
+      }
+      if (body.length > MAX_RESPONSE_BYTES) throw new AiError('AI_BAD_OUTPUT', 'trả lời quá lớn');
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(body);
+      } catch {
+        throw new AiError('AI_BAD_OUTPUT', 'không phải JSON');
+      }
+      const reply = completionOf(parsed);
+      if (typeof reply.content === 'string' && reply.content) onText(reply.content);
+      return reply;
+    }
     const reply: Completion = { content: '', finishReason: null, usage: null, model: null };
     const decoder = new TextDecoder();
     let buffer = '';
