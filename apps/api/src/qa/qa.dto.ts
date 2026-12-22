@@ -1,6 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
-import { IsIn, IsInt, IsOptional, IsString, IsUUID, Matches, Max, MaxLength, Min, MinLength } from 'class-validator';
+import { ArrayMaxSize, ArrayUnique, IsArray, IsIn, IsInt, IsOptional, IsString, IsUUID, Matches, Max, MaxLength, Min, MinLength } from 'class-validator';
 
 export const QA_SCOPES = ['ALL', 'DOCUMENT', 'DOC_TYPE', 'FOLDER'] as const;
 export type QaScopeName = (typeof QA_SCOPES)[number];
@@ -23,6 +23,14 @@ export class MessageDto {
   @MinLength(2, { message: 'Câu hỏi quá ngắn.' })
   @MaxLength(1000, { message: 'Câu hỏi tối đa 1.000 ký tự.' })
   question!: string;
+
+  @ApiPropertyOptional({ type: [String], format: 'uuid', maxItems: 3, description: 'Tài liệu ghim thêm cho riêng lượt hỏi này (gõ @ trên web).' })
+  @IsOptional()
+  @IsArray({ message: 'Danh sách tài liệu ghim không hợp lệ.' })
+  @ArrayMaxSize(3, { message: 'Chỉ ghim tối đa 3 tài liệu.' })
+  @ArrayUnique({ message: 'Tài liệu ghim bị trùng.' })
+  @IsUUID('all', { each: true, message: 'Tài liệu ghim không hợp lệ.' })
+  documentIds?: string[];
 }
 
 export class CreateConversationDto extends MessageDto {

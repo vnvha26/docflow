@@ -13,6 +13,7 @@ import {
   ChunkRow, DocumentExtras, NEIGHBOR_SOURCES, NeighborRow, QA_KEYWORD_CHUNKS, QA_KEYWORD_DOCUMENTS, QA_SEMANTIC_CHUNKS, QA_SEMANTIC_DOCUMENTS,
   QA_UPCOMING_DOCUMENTS, attachNeighbors, fuseChunkIds, selectSources,
 } from './qa-rank';
+import { QaRerankService, applyRerank, rerankPassage } from './qa-rerank';
 import { QaSource, UNFILED_FOLDER, andTsQuery, collapse, isDeadlineQuestion, orTsQuery, qaQueryTerms } from './qa-text';
 
 const QUERY_CACHE_SIZE = 200;
@@ -29,6 +30,7 @@ export interface QaScope {
 export interface Retrieval {
   mode: 'hybrid' | 'keyword';
   sources: QaSource[];
+  reranked?: boolean;
 }
 
 interface Ranked { chunkId: string; documentId: string; similarity?: number }
@@ -87,6 +89,10 @@ function formatDay(date: Date, timezone: string): string {
   return `${pick('day')}/${pick('month')}/${pick('year')}`;
 }
 
+const PIN_FALLBACK_CHUNKS = 3;
+
+const pinScope = (documentId: string): QaScope => ({ scope: 'DOCUMENT', documentId, docType: null, folderId: null });
+
 @Injectable()
 export class QaRetrievalService {
   private readonly logger = new Logger(QaRetrievalService.name);
@@ -96,6 +102,7 @@ export class QaRetrievalService {
     @Inject(PrismaService) private readonly prisma: PrismaService,
     @Inject(AiGateway) private readonly ai: AiGateway,
     @Inject(API_CONFIG) private readonly config: ApiConfig,
+    @Inject(QaRerankService) private readonly reranker?: QaRerankService,
   ) {}
 
   private base(userId: string, scope: QaScope): Prisma.Sql {
@@ -117,17 +124,28 @@ export class QaRetrievalService {
       WHERE ${Prisma.join(where, ' AND ')}`;
   }
 
-  async retrieve(userId: string, scope: QaScope, query: string, subQueries: readonly string[] = []): Promise<Retrieval> {
+  async retrieve(userId: string, scope: QaScope, query: string, subQueries: readonly string[] = [], pinned: readonly string[] = []): Promise<Retrieval> {
     const queries = [query, ...subQueries];
     const model = this.ai.embedModel;
-    const [lists, upcomingDocs] = await Promise.all([
-      Promise.all(queries.map((text) => this.candidates(userId, scope, text, model))),
-      queries.some(isDeadlineQuestion) ? this.upcomingDocuments(userId, scope) : Promise.resolve([]),
+    const pins = scope.scope === 'DOCUMENT' ? [] : [...new Set(pinned)];
+    const focused = pins.length > 0;
+    const [lists, upcomingDocs, pinnedLists] = await Promise.all([
+      focused ? Promise.resolve([]) : Promise.all(queries.map((text) => this.candidates(userId, scope, text, model))),
+      !focused && queries.some(isDeadlineQuestion) ? this.upcomingDocuments(userId, scope) : Promise.resolve([]),
+      Promise.all(pins.map((documentId) => this.candidates(userId, pinScope(documentId), query, model))),
     ]);
-    const mode: Retrieval['mode'] = lists.some((list) => list.semanticUsed) ? 'hybrid' : 'keyword';
+    const mode: Retrieval['mode'] = [...lists, ...pinnedLists].some((list) => list.semanticUsed) ? 'hybrid' : 'keyword';
     const keywordDocs = interleave(lists.map((list) => list.keywordDocs));
     const semanticDocs = interleave(lists.map((list) => list.semanticDocs));
     let order = fuseChunkIds(...lists.flatMap((list) => [list.keyword.map((row) => row.chunkId), list.semantic.map((row) => row.chunkId)]));
+    if (pinnedLists.length) {
+      const perPin = await Promise.all(pinnedLists.map(async (list, index) => {
+        const hits = fuseChunkIds(list.keyword.map((row) => row.chunkId), list.semantic.map((row) => row.chunkId));
+        return hits.length ? hits : this.leadingChunks(userId, pinScope(pins[index]), PIN_FALLBACK_CHUNKS);
+      }));
+      const pinnedOrder = interleave(perPin);
+      order = [...pinnedOrder, ...order.filter((id) => !pinnedOrder.includes(id))];
+    }
     const singleDocument = scope.scope === 'DOCUMENT';
     let documentTruncated = false;
     if (singleDocument) {
@@ -141,6 +159,7 @@ export class QaRetrievalService {
       ? await this.folderDocuments(userId, scope) : [];
     const docList = [...new Set([
       ...(singleDocument && scope.documentId ? [scope.documentId] : []),
+      ...pins,
       ...upcomingDocs,
       ...keywordDocs,
       ...semanticDocs,
@@ -148,11 +167,22 @@ export class QaRetrievalService {
     ])];
     const documentIds = [...new Set([...ranked.map((chunk) => chunk.documentId), ...docList])];
     const extras = await this.extras(userId, documentIds);
-    const selected = selectSources(ranked, docList, extras, {
-      singleDocument, documentTruncated, topChunks: this.config.qa.topChunks, maxChars: this.config.qa.contextMaxChars,
-    });
-    const sources = attachNeighbors(selected, await this.neighbors(userId, selected), this.config.qa.contextMaxChars);
-    return { mode, sources };
+    const { topChunks, contextMaxChars: maxChars } = this.config.qa;
+    let selected = selectSources(ranked, docList, extras, { singleDocument, documentTruncated, topChunks, maxChars });
+    let reranked = false;
+    if (this.reranker?.enabled && !(singleDocument && !documentTruncated)) {
+      const { candidates, minScore } = this.reranker.settings;
+      const pool = selectSources(ranked, docList, extras, {
+        singleDocument, documentTruncated, topChunks: Math.max(topChunks, Math.ceil(candidates * 0.6)), maxChars: maxChars * 4,
+      }).slice(0, candidates);
+      const scores = pool.length > 1 ? await this.reranker.score(query, pool.map(rerankPassage)) : null;
+      if (scores) {
+        selected = applyRerank(pool, scores, { maxChunks: topChunks, maxChars, minScore, keepDocuments: pins });
+        reranked = true;
+      }
+    }
+    const sources = attachNeighbors(selected, await this.neighbors(userId, selected), maxChars);
+    return { mode, sources, reranked };
   }
 
   private async candidates(userId: string, scope: QaScope, query: string, model: string | null): Promise<Candidates> {
@@ -186,6 +216,16 @@ export class QaRetrievalService {
       JOIN "Document" d ON d."id" = c."documentId" AND d."userId" = c."userId" AND d."deletedAt" IS NULL AND d."purgedAt" IS NULL
       WHERE c."userId" = ${userId}::uuid AND c."id" = ANY(${ids}::uuid[])`;
     return rows.flatMap((row) => (row.offset === -1 || row.offset === 1 ? [{ ...row, offset: row.offset as -1 | 1 }] : []));
+  }
+
+  private async leadingChunks(userId: string, scope: QaScope, limit: number): Promise<string[]> {
+    const rows = await this.prisma.$queryRaw<{ id: string }[]>`
+      WITH b AS (${this.base(userId, scope)})
+      SELECT c."id"
+      FROM b JOIN "DocumentChunk" c ON c."versionId" = b."versionId" AND c."documentId" = b."id" AND c."userId" = ${userId}::uuid
+      ORDER BY c."ordinal"
+      LIMIT ${limit}`;
+    return rows.map((row) => row.id);
   }
 
   private async wholeDocument(userId: string, scope: QaScope, order: string[]): Promise<{ order: string[]; truncated: boolean }> {

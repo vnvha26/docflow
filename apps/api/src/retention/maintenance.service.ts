@@ -321,7 +321,7 @@ export class MaintenanceService {
   async resumeQuestions(limit = 200): Promise<number> {
     return this.prisma.$executeRaw`
       UPDATE "Question" q
-      SET "status" = 'FAILED', "errorCode" = 'AI_UNAVAILABLE', "answer" = NULL, "updatedAt" = now()
+      SET "status" = 'FAILED', "errorCode" = 'AI_UNAVAILABLE', "answer" = NULL, "draftAnswer" = NULL, "updatedAt" = now()
       WHERE q."id" IN (
         SELECT p."id" FROM "Question" p
         WHERE p."status" = 'PENDING' AND p."updatedAt" < now() - ${ORPHAN_QUESTION_MINUTES}::int * interval '1 minute'

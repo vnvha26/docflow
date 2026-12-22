@@ -83,6 +83,19 @@ export interface TelegramConfig {
 
 export interface SearchConfig { semanticMin: number; embedTimeoutMs: number }
 
+export type RerankMode = 'off' | 'llm' | 'api';
+
+export interface RerankConfig {
+  mode: RerankMode;
+  url: string;
+  model: string;
+  apiKey?: string;
+  candidates: number;
+  minScore: number;
+  timeoutMs: number;
+  concurrency: number;
+}
+
 export interface QaConfig {
   maxPerHour: number;
   topChunks: number;
@@ -90,6 +103,8 @@ export interface QaConfig {
   historyTurns: number;
   semanticMin: number;
   embedTimeoutMs: number;
+  streamDraft: boolean;
+  rerank: RerankConfig;
 }
 
 export interface ExtractionConfig { classifyMin: number }
@@ -151,7 +166,33 @@ export function readTelegramConfig(env: NodeJS.ProcessEnv): TelegramConfig {
   };
 }
 
+export function readRerankConfig(env: NodeJS.ProcessEnv): RerankConfig {
+  const mode = (env.QA_RERANK?.trim() || 'off') as RerankMode;
+  if (!['off', 'llm', 'api'].includes(mode)) throw new Error('QA_RERANK phải là off, llm hoặc api.');
+  const aiBase = (env.AI_BASE_URL?.trim() || 'http://127.0.0.1:11434/v1').replace(/\/+$/, '');
+  const url = (env.QA_RERANK_URL?.trim() || (mode === 'llm' ? aiBase.replace(/\/v1$/, '') : '')).replace(/\/+$/, '');
+  if (mode !== 'off') {
+    try {
+      if (!['http:', 'https:'].includes(new URL(url).protocol)) throw new Error();
+    } catch {
+      throw new Error('QA_RERANK_URL phải là URL HTTP/HTTPS, ví dụ http://127.0.0.1:11434 (llm) hoặc http://127.0.0.1:8081/v1 (api).');
+    }
+  }
+  return {
+    mode,
+    url,
+    model: env.QA_RERANK_MODEL?.trim() || env.AI_MODEL?.trim() || 'qwen3.5:9b',
+    ...(env.QA_RERANK_API_KEY?.trim() ? { apiKey: env.QA_RERANK_API_KEY.trim() } : {}),
+    candidates: integerIn(env.QA_RERANK_CANDIDATES, 12, 2, 40, 'QA_RERANK_CANDIDATES'),
+    minScore: ratio(env.QA_RERANK_MIN, 0.1, 'QA_RERANK_MIN'),
+    timeoutMs: integerIn(env.QA_RERANK_TIMEOUT_MS, 10_000, 500, 60_000, 'QA_RERANK_TIMEOUT_MS'),
+    concurrency: integerIn(env.QA_RERANK_CONCURRENCY, 4, 1, 16, 'QA_RERANK_CONCURRENCY'),
+  };
+}
+
 export function readQaConfig(env: NodeJS.ProcessEnv): QaConfig {
+  const stream = env.QA_STREAM?.trim().toLowerCase() || 'true';
+  if (!['true', 'false'].includes(stream)) throw new Error('QA_STREAM phải là true hoặc false.');
   return {
     maxPerHour: integerIn(env.QA_MAX_PER_HOUR, 40, 1, 10_000, 'QA_MAX_PER_HOUR'),
     topChunks: integerIn(env.QA_TOP_CHUNKS, 8, 1, 20, 'QA_TOP_CHUNKS'),
@@ -159,6 +200,8 @@ export function readQaConfig(env: NodeJS.ProcessEnv): QaConfig {
     historyTurns: integerIn(env.QA_HISTORY_TURNS, 3, 0, 10, 'QA_HISTORY_TURNS'),
     semanticMin: ratio(env.QA_SEMANTIC_MIN, 0.35, 'QA_SEMANTIC_MIN'),
     embedTimeoutMs: positiveNumber(env.QA_EMBED_TIMEOUT_MS, 5_000, 'QA_EMBED_TIMEOUT_MS'),
+    streamDraft: stream === 'true',
+    rerank: readRerankConfig(env),
   };
 }
 

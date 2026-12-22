@@ -1,4 +1,4 @@
-export const CHUNKER_VERSION = 'c1';
+export const CHUNKER_VERSION = 'c2';
 
 export interface TextChunk {
   ordinal: number;
@@ -15,6 +15,12 @@ export interface ChunkOptions {
 }
 
 const WHITESPACE = /\s/;
+const HEADING = /^(?:#{1,6}\s|(?:Điều|ĐIỀU|Chương|CHƯƠNG|Mục|MỤC|Phần|PHẦN|Phụ lục|PHỤ LỤC|Article|Section)\s+[0-9IVXLCDM]+\b|[IVXLCDM]+\.\s+\p{Lu}|\d{1,2}\.\s+\p{Lu})/u;
+const TABLE_ROW = /^\s*\|/;
+const HEADING_FLOOR = 0.25;
+const TABLE_FLOOR = 0.3;
+
+interface Break { index: number; clean: boolean }
 const JOINED = /[\p{M}\u200C\u200D\uFE00-\uFE0F]/u;
 
 function isHigh(code: number): boolean {
@@ -35,6 +41,46 @@ function safeBoundary(text: string, index: number, floor: number): number {
   }
   if (boundary < text.length && isLow(text.charCodeAt(boundary)) && isHigh(text.charCodeAt(boundary - 1))) boundary++;
   return boundary;
+}
+
+function lineStart(text: string, index: number): number {
+  return text.lastIndexOf('\n', index - 1) + 1;
+}
+
+function lineAt(text: string, start: number): string {
+  const end = text.indexOf('\n', start);
+  return text.slice(start, end < 0 ? text.length : end);
+}
+
+function headingBreak(text: string, start: number, limit: number): number {
+  const floor = start + Math.floor((limit - start) * HEADING_FLOOR);
+  let found = -1;
+  let index = text.indexOf('\n', floor);
+  while (index >= 0 && index + 1 <= limit) {
+    if (HEADING.test(lineAt(text, index + 1))) found = index + 1;
+    index = text.indexOf('\n', index + 1);
+  }
+  return found;
+}
+
+function tableStartAt(text: string, limit: number): number {
+  let row = lineStart(text, limit);
+  if (!TABLE_ROW.test(lineAt(text, row))) return -1;
+  while (row > 0) {
+    const previous = lineStart(text, row - 1);
+    if (!TABLE_ROW.test(lineAt(text, previous))) break;
+    row = previous;
+  }
+  return row;
+}
+
+export function structuredBreak(text: string, start: number, limit: number): Break | null {
+  if (limit >= text.length) return null;
+  const heading = headingBreak(text, start, limit);
+  if (heading > start) return { index: heading, clean: true };
+  const table = tableStartAt(text, limit);
+  if (table > start + Math.floor((limit - start) * TABLE_FLOOR)) return { index: table, clean: true };
+  return null;
 }
 
 function breakPoint(text: string, start: number, limit: number): number {
@@ -69,7 +115,8 @@ export function chunkText(text: string, pageStarts: readonly number[] | null, op
   while (position < text.length) {
     while (position < text.length && WHITESPACE.test(text[position])) position++;
     if (position >= text.length) break;
-    const end = breakPoint(text, position, position + target);
+    const structured = structuredBreak(text, position, position + target);
+    const end = structured?.index ?? breakPoint(text, position, position + target);
     let charEnd = end;
     while (charEnd > position && WHITESPACE.test(text[charEnd - 1])) charEnd--;
     chunks.push({
@@ -81,6 +128,10 @@ export function chunkText(text: string, pageStarts: readonly number[] | null, op
       pageTo: pageOf(pageStarts, charEnd - 1),
     });
     if (end >= text.length) break;
+    if (structured?.clean) {
+      position = end;
+      continue;
+    }
     let next = Math.max(end - overlap, position + 1);
     while (next < end && !WHITESPACE.test(text[next - 1])) next++;
     position = next;

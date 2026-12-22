@@ -11,10 +11,10 @@ import type { DocumentSummary } from '../../lib/documents';
 import { flattenTree, foldersApi } from '../../lib/folders';
 import type { Folder } from '../../lib/folders';
 import {
-  MAX_QUESTION, POLL_MS, SUGGESTIONS, citationLink, sourcesSummary, citationPage, citationSourceLabels, errorText, isWaiting, mergeTurn, qaApi, questionError,
-  quotaLeft, scopeNames, scopeText, splitAnswer,
+  DRAFT_POLL_MS, MAX_PINNED, MAX_QUESTION, SUGGESTIONS, citationLink, sourcesSummary, citationPage, citationSourceLabels, draftText, errorText, isWaiting,
+  matchesMention, mentionAt, mergeTurn, pinDocument, qaApi, questionError, quotaLeft, removeMention, scopeNames, scopeText, splitAnswer,
 } from '../../lib/qa';
-import type { Citation, Conversation, ConversationDetail, QaScope, Quota, Turn } from '../../lib/qa';
+import type { Citation, Conversation, ConversationDetail, Mention, PinnedDocument, QaScope, Quota, Turn } from '../../lib/qa';
 import { searchApi } from '../../lib/search';
 import { ConfirmDialog } from '../documents/FolderDialogs';
 import { openOriginal } from '../documents/original-file';
@@ -92,6 +92,10 @@ export function AskWorkspace({ user, variant, activeId, docParam, focusTick = 0,
   const [openSources, setOpenSources] = useState<ReadonlySet<string>>(() => new Set());
   const [opening, setOpening] = useState<string | null>(null);
   const [visible, setVisible] = useState(() => typeof document === 'undefined' || document.visibilityState === 'visible');
+  const [pinned, setPinned] = useState<PinnedDocument[]>([]);
+  const [mention, setMention] = useState<Mention | null>(null);
+  const [mentionFound, setMentionFound] = useState<DocumentSummary[] | null>(null);
+  const [mentionIndex, setMentionIndex] = useState(0);
   const thread = useRef<HTMLDivElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
   const ticket = useRef(0);
@@ -148,6 +152,21 @@ export function AskWorkspace({ user, variant, activeId, docParam, focusTick = 0,
     return () => { active = false; window.clearTimeout(timer); };
   }, [docFilter, draft.scope, user.id]);
 
+  useEffect(() => {
+    const query = mention?.query.trim() ?? '';
+    if (query.length < 2) {
+      setMentionFound(null);
+      return;
+    }
+    let active = true;
+    const timer = window.setTimeout(() => {
+      searchApi.search(user.id, new URLSearchParams({ q: query, mode: 'keyword' }))
+        .then((found) => { if (active) setMentionFound(found.items.map((entry) => entry.document)); })
+        .catch(() => { if (active) setMentionFound(null); });
+    }, 200);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [mention?.query, user.id]);
+
   async function loadMoreDocs() {
     if (!docCursor || loadingMoreDocs) return;
     setLoadingMoreDocs(true);
@@ -203,7 +222,7 @@ export function AskWorkspace({ user, variant, activeId, docParam, focusTick = 0,
         if (stopped) return;
         setDetail((current) => (current && current.conversation.id === pendingConversationId ? { ...current, turns: mergeTurn(current.turns, turn) } : current));
         if (turn.status === 'PENDING') {
-          timer = window.setTimeout(() => void poll(), POLL_MS);
+          timer = window.setTimeout(() => void poll(), DRAFT_POLL_MS);
         } else {
           void refreshList();
         }
@@ -215,22 +234,30 @@ export function AskWorkspace({ user, variant, activeId, docParam, focusTick = 0,
           void refreshList();
           return;
         }
-        timer = window.setTimeout(() => void poll(), POLL_MS * 2);
+        timer = window.setTimeout(() => void poll(), DRAFT_POLL_MS * 4);
       }
     };
-    timer = window.setTimeout(() => void poll(), POLL_MS);
+    timer = window.setTimeout(() => void poll(), DRAFT_POLL_MS);
     return () => { stopped = true; window.clearTimeout(timer); };
   }, [pendingId, pendingConversationId, visible, user.id, refreshList]);
 
   useEffect(() => {
     const element = thread.current;
     if (element) element.scrollTop = element.scrollHeight;
-  }, [detail?.turns.length, pendingTurn?.status, activeId]);
+  }, [detail?.turns.length, pendingTurn?.status, pendingTurn?.draft, activeId]);
+
+  const pinsAllowed = (detail?.conversation.scope.scope ?? draft.scope) !== 'DOCUMENT';
+
+  useEffect(() => {
+    if (!pinsAllowed) { setPinned([]); setMention(null); }
+  }, [pinsAllowed]);
 
   function open(id: string | null) {
     setDrawer(false);
     setFocused(null);
     setError('');
+    setPinned([]);
+    setMention(null);
     if (!id) setDraft({ scope: 'ALL', documentId: '', docType: '', folderId: '' });
     onSelect(id);
     window.setTimeout(() => composer.current?.focus(), 0);
@@ -241,21 +268,25 @@ export function AskWorkspace({ user, variant, activeId, docParam, focusTick = 0,
     if (problem) { setError(problem); return; }
     setSending(true);
     setError('');
+    const documentIds = pinsAllowed ? pinned.map((item) => item.id) : [];
     try {
       if (detail) {
-        const { turn } = await qaApi.send(user.id, detail.conversation.id, question.trim());
+        const { turn } = await qaApi.send(user.id, detail.conversation.id, question.trim(), documentIds);
         setDetail((current) => (current ? { ...current, turns: mergeTurn(current.turns, turn) } : current));
       } else {
         const body = { question: question.trim(), scope: draft.scope,
           ...(draft.scope === 'DOCUMENT' ? { documentId: draft.documentId } : {}),
           ...(draft.scope === 'DOC_TYPE' ? { docType: draft.docType } : {}),
-          ...(draft.scope === 'FOLDER' ? { folderId: draft.folderId } : {}) };
+          ...(draft.scope === 'FOLDER' ? { folderId: draft.folderId } : {}),
+          ...(documentIds.length ? { documentIds } : {}) };
         const created = await qaApi.create(user.id, body);
         ticket.current += 1;
         setDetail({ conversation: created.conversation, turns: [created.turn], truncated: false });
         onSelect(created.conversation.id);
       }
       setText('');
+      setPinned([]);
+      setMention(null);
       void refreshList();
     } catch (failure) {
       if (failure instanceof StaleSessionError) return;
@@ -271,7 +302,47 @@ export function AskWorkspace({ user, variant, activeId, docParam, focusTick = 0,
     void ask(text);
   }
 
+  function typed(value: string, caret: number) {
+    setText(value);
+    const next = mentionAt(value, caret);
+    setMention(next);
+    if (!next || next.query !== mention?.query) setMentionIndex(0);
+  }
+
+  function choose(document: DocumentSummary) {
+    if (!mention) return;
+    setPinned((current) => pinDocument(current, { id: document.id, title: document.title }));
+    const next = removeMention(text, mention);
+    setText(next);
+    setMention(null);
+    window.setTimeout(() => {
+      const element = composer.current;
+      if (!element) return;
+      element.focus();
+      element.setSelectionRange(next.length, next.length);
+    }, 0);
+  }
+
   function keyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (mention && mentionOptions.length) {
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        const step = event.key === 'ArrowDown' ? 1 : -1;
+        setMentionIndex((index) => (index + step + mentionOptions.length) % mentionOptions.length);
+        return;
+      }
+      if ((event.key === 'Enter' || event.key === 'Tab') && !event.nativeEvent.isComposing) {
+        event.preventDefault();
+        choose(mentionOptions[Math.min(mentionIndex, mentionOptions.length - 1)]);
+        return;
+      }
+    }
+    if (mention && event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      setMention(null);
+      return;
+    }
     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
       if (!blocked) void ask(text);
@@ -362,6 +433,14 @@ export function AskWorkspace({ user, variant, activeId, docParam, focusTick = 0,
   const visibleDocs = searchedDocs
     ? (chosenDoc && !searchedDocs.some((item) => item.id === chosenDoc.id) ? [chosenDoc, ...searchedDocs] : searchedDocs)
     : documents;
+  const scopeDocumentId = detail?.conversation.scope.scope === 'DOCUMENT' ? detail.conversation.scope.documentId : draft.scope === 'DOCUMENT' ? draft.documentId : null;
+  const canPin = pinsAllowed && pinned.length < MAX_PINNED;
+  const mentionPool = mention && canPin
+    ? (mentionFound ?? documents.filter((item) => matchesMention(item.title, mention.query)))
+    : [];
+  const mentionOptions = mentionPool
+    .filter((item) => canAskDocument(item) && item.id !== scopeDocumentId && !pinned.some((pin) => pin.id === item.id))
+    .slice(0, 6);
   const fullPageUrl = activeId
     ? `/ask?c=${encodeURIComponent(activeId)}`
     : draft.scope === 'DOCUMENT' && draft.documentId ? `/ask?doc=${encodeURIComponent(draft.documentId)}` : '/ask';
@@ -464,13 +543,28 @@ export function AskWorkspace({ user, variant, activeId, docParam, focusTick = 0,
 
       {error && <p className="ask-error" role="alert">{error}</p>}
       {unavailable && <p className="ask-note">Tài liệu hoặc thư mục của cuộc trò chuyện này đang ở Thùng rác. Khôi phục để hỏi tiếp, hoặc mở cuộc trò chuyện mới.</p>}
+      {pinsAllowed && pinned.length > 0 && <div className="ask-pins" aria-label="Tài liệu được ghim cho câu hỏi này">
+        {pinned.map((item) => <span key={item.id} className="ask-pin"><Icon name="file" size={13} /><span>{item.title}</span>
+          <button type="button" onClick={() => setPinned((current) => current.filter((pin) => pin.id !== item.id))} aria-label={`Bỏ ghim ${item.title}`}><Icon name="close" size={12} /></button>
+        </span>)}
+      </div>}
+      {mention && canPin && <ul className="ask-mentions" role="listbox" id={`mentions-${variant}`} aria-label="Chọn tài liệu để ghim">
+        {mentionOptions.map((item, index) => <li key={item.id} role="option" aria-selected={index === mentionIndex}>
+          <button type="button" className={index === mentionIndex ? 'is-active' : undefined} onMouseDown={(event) => event.preventDefault()} onClick={() => choose(item)}>
+            <Icon name="file" size={14} /><span>{item.title}</span>
+          </button>
+        </li>)}
+        {!mentionOptions.length && <li className="ask-mentions-empty">{mention.query.trim().length < 2 && !documents.length ? 'Gõ tên tài liệu…' : 'Không có tài liệu phù hợp.'}</li>}
+      </ul>}
       <form className="ask-composer" onSubmit={submit}>
-        <textarea ref={composer} value={text} rows={1} maxLength={MAX_QUESTION} placeholder={waiting ? 'Đang trả lời câu trước…' : 'Hỏi về tài liệu của bạn…'}
-          onChange={(event) => setText(event.target.value)} onKeyDown={keyDown} aria-label="Câu hỏi" disabled={unavailable} />
+        <textarea ref={composer} value={text} rows={1} maxLength={MAX_QUESTION} placeholder={waiting ? 'Đang trả lời câu trước…' : 'Hỏi về tài liệu của bạn… (gõ @ để ghim tài liệu)'}
+          onChange={(event) => typed(event.target.value, event.target.selectionStart ?? event.target.value.length)} onKeyDown={keyDown}
+          onBlur={() => window.setTimeout(() => setMention(null), 120)} aria-label="Câu hỏi" disabled={unavailable}
+          aria-autocomplete="list" aria-expanded={Boolean(mention && canPin)} aria-controls={mention && canPin ? `mentions-${variant}` : undefined} />
         <button type="submit" className="ask-send" disabled={blocked} aria-label="Gửi câu hỏi" title="Gửi (Enter)"><Icon name="send" size={18} /></button>
       </form>
       <p className="ask-hint">
-        Enter gửi · Shift+Enter xuống dòng
+        Enter gửi · Shift+Enter xuống dòng{canPin ? ' · @ ghim tài liệu' : ''}
         {popup && quota ? ` · Còn ${left}/${quota.limit}` : ''}
         {text.length > MAX_QUESTION - 100 ? ` · ${text.length}/${MAX_QUESTION}` : ''}
       </p>
@@ -498,10 +592,18 @@ interface TurnProps {
 
 function TurnView({ variant, turn, focused, opening, sourcesOpen, onToggleSources, onCite, onRetry, onOriginal, onNavigate }: TurnProps) {
   const known = turn.citations.map((citation) => citation.index);
+  const draft = turn.status === 'PENDING' ? draftText(turn.draft) : '';
   return <article className="ask-turn">
     <p className="ask-bubble ask-user">{turn.question}</p>
+    {turn.pinnedDocuments && turn.pinnedDocuments.length > 0 && <p className="ask-pinned-note">
+      Ghim: {turn.pinnedDocuments.map((item) => item.title).join(', ')}
+    </p>}
     <div className={`ask-bubble ask-bot is-${turn.status.toLowerCase()}`}>
-      {turn.status === 'PENDING' && <p className="ask-thinking"><span className="spinner spinner-tiny" />Đang tìm trong tài liệu và tổng hợp câu trả lời…</p>}
+      {turn.status === 'PENDING' && !draft && <p className="ask-thinking"><span className="spinner spinner-tiny" />Đang tìm trong tài liệu và tổng hợp câu trả lời…</p>}
+      {turn.status === 'PENDING' && draft && <>
+        <p className="ask-answer is-draft">{draft}<span className="ask-caret" aria-hidden="true" /></p>
+        <p className="ask-note">Đang soạn — trích dẫn sẽ được kiểm tra khi trả lời xong.</p>
+      </>}
       {turn.status === 'ANSWERED' && turn.answer && <p className="ask-answer">
         {splitAnswer(turn.answer, known).map((part, index) => (part.kind === 'text'
           ? <span key={index}>{part.text}</span>

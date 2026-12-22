@@ -835,6 +835,8 @@ model Question {
   answer           String?
   citations        Json           @default("[]")
   citedDocumentIds String[]       @default([]) @db.Uuid
+  pinnedDocumentIds String[]      @default([]) @db.Uuid
+  draftAnswer      String?
   retrievalMode    String?        @db.VarChar(16)
   model            String?        @db.VarChar(128)
   promptVersion    String?        @db.VarChar(32)

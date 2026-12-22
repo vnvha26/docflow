@@ -31,6 +31,11 @@ const turnSchema = {
     retrievalMode: { type: 'string', enum: ['hybrid', 'keyword'], nullable: true },
     errorCode: { type: 'string', nullable: true }, createdAt: { type: 'string', format: 'date-time' },
     answeredAt: { type: 'string', format: 'date-time', nullable: true },
+    draft: { type: 'string', nullable: true, description: 'Bản nháp đang soạn khi PENDING; chưa kiểm trích dẫn, không phải câu trả lời cuối.' },
+    pinnedDocuments: {
+      type: 'array', items: { type: 'object', properties: { id: { type: 'string', format: 'uuid' }, title: { type: 'string' } } },
+      description: 'Tài liệu được ghim cho lượt hỏi (bỏ qua tài liệu đã xóa).',
+    },
   },
 };
 
@@ -136,7 +141,7 @@ export class QaController {
 
   @Get('questions/:id')
   @Header('Cache-Control', 'no-store')
-  @ApiOperation({ summary: 'Trạng thái một lượt hỏi (web hỏi lại mỗi 1,2 giây khi còn PENDING).' })
+  @ApiOperation({ summary: 'Trạng thái một lượt hỏi; khi PENDING có thể kèm bản nháp đang soạn (web hỏi lại mỗi ~0,45 giây).' })
   @ApiOkResponse({ schema: { type: 'object', properties: { turn: turnSchema } } })
   @ApiNotFoundResponse()
   turn(@Req() request: AuthRequest, @Param('id', new ParseUUIDPipe()) id: string): Promise<{ turn: TurnView }> {
