@@ -11,6 +11,7 @@ import {
   ANSWER_INSTRUCTIONS, ANSWER_OUTPUT_TOKENS, AnswerOutput, HistoryTurn, NO_SOURCES_ANSWER, QA_PROMPT_VERSION, QaSource, REWRITE_INSTRUCTIONS,
   REWRITE_OUTPUT_TOKENS, REWRITE_SCHEMA, RewriteOutput, answerInput, answerSchema, cleanSubQueries, collapse, fallbackQuery, isMultiPartQuestion, rewriteInput,
 } from './qa-text';
+import { DraftWriter } from './qa-draft';
 import { VerifiedAnswer, verifyAnswer } from './qa-verify';
 
 export const ANSWER_PRIORITY = 10;
@@ -65,7 +66,7 @@ export class QaWorkerService {
     const question = await this.prisma.question.findFirst({
       where: { id: questionId, userId: job.userId, status: 'PENDING' },
       select: {
-        id: true, conversationId: true, turnNumber: true, question: true,
+        id: true, conversationId: true, turnNumber: true, question: true, pinnedDocumentIds: true,
         conversation: { select: { scope: true, documentId: true, docType: true, folderId: true } },
       },
     });
@@ -80,7 +81,7 @@ export class QaWorkerService {
     const plan = question.turnNumber > 1 || isMultiPartQuestion(question.question) ? await this.plan(history, question.question) : null;
     const rewrittenQuery = question.turnNumber > 1 ? plan?.query ?? null : null;
     const standalone = question.turnNumber > 1 && plan?.rewritten ? plan.query : null;
-    const retrieval = await this.retrieval.retrieve(job.userId, scope, rewrittenQuery ?? question.question, plan?.subQueries ?? []);
+    const retrieval = await this.retrieval.retrieve(job.userId, scope, rewrittenQuery ?? question.question, plan?.subQueries ?? [], question.pinnedDocumentIds);
     const outcome: Outcome = {
       verified: { status: 'NOT_FOUND', answer: NO_SOURCES_ANSWER, citations: [], citedDocumentIds: [] },
       rewrittenQuery, mode: retrieval.mode, model: null, promptTokens: null, outputTokens: null,
@@ -91,11 +92,21 @@ export class QaWorkerService {
       const user = this.prisma.user?.findUnique
         ? await this.prisma.user.findUnique({ where: { id: job.userId }, select: { timezone: true } }) : null;
       const today = todayInZone(user?.timezone ?? '');
-      const result = await this.ai.complete<AnswerOutput>({
-        name: 'answer', instructions: ANSWER_INSTRUCTIONS, document: standalone ? answerInput([], standalone, retrieval.sources, today) : answerInput(history, question.question, retrieval.sources, today),
-        schema: answerSchema(retrieval.sources.map((source) => source.id)), maxOutputTokens: ANSWER_OUTPUT_TOKENS,
-      });
-      output = result.value;
+      const drafts = this.config.qa.streamDraft ? new DraftWriter(this.prisma, job.userId, questionId) : null;
+      let result: Awaited<ReturnType<AiGateway['complete']>>;
+      try {
+        result = await this.ai.complete<AnswerOutput>({
+          name: 'answer', instructions: ANSWER_INSTRUCTIONS, document: standalone ? answerInput([], standalone, retrieval.sources, today) : answerInput(history, question.question, retrieval.sources, today),
+          schema: answerSchema(retrieval.sources.map((source) => source.id)), maxOutputTokens: ANSWER_OUTPUT_TOKENS,
+        }, undefined, drafts ? (content) => drafts.push(content) : undefined);
+      } catch (failure) {
+        await drafts?.close();
+        if (drafts) await this.clearDraft(job.userId, questionId);
+        throw failure;
+      } finally {
+        await drafts?.close();
+      }
+      output = result.value as AnswerOutput;
       Object.assign(outcome, { model: result.model, promptTokens: result.promptTokens, outputTokens: result.outputTokens });
     }
     await this.prisma.$transaction(async (transaction) => {
@@ -107,14 +118,19 @@ export class QaWorkerService {
         where: { id: questionId, userId: job.userId, status: 'PENDING' },
         data: {
           status: verified.status, answer: verified.answer, citations: verified.citations as unknown as Prisma.InputJsonArray,
-          citedDocumentIds: verified.citedDocumentIds, rewrittenQuery: outcome.rewrittenQuery, retrievalMode: outcome.mode,
+          citedDocumentIds: verified.citedDocumentIds, rewrittenQuery: outcome.rewrittenQuery, retrievalMode: outcome.mode, draftAnswer: null,
           model: outcome.model?.slice(0, 128) ?? null, promptVersion: QA_PROMPT_VERSION, errorCode: null,
           latencyMs: Date.now() - started, promptTokens: outcome.promptTokens, outputTokens: outcome.outputTokens, answeredAt: new Date(),
         },
       });
       if (saved.count) await transaction.conversation.updateMany({ where: { id: question.conversationId, userId: job.userId }, data: { updatedAt: new Date() } });
-      this.logger.log(`Hỏi đáp user ${job.userId.slice(0, 8)} lượt ${question.turnNumber} (${questionId}): ${verified.status}, ${verified.citations.length}/${retrieval.sources.length} nguồn, ${outcome.mode}, ${Date.now() - started} ms.`);
+      this.logger.log(`Hỏi đáp user ${job.userId.slice(0, 8)} lượt ${question.turnNumber} (${questionId}): ${verified.status}, ${verified.citations.length}/${retrieval.sources.length} nguồn, ${outcome.mode}${retrieval.reranked ? ' + rerank' : ''}, ${Date.now() - started} ms.`);
     });
+  }
+
+  private async clearDraft(userId: string, questionId: string): Promise<void> {
+    await this.prisma.question.updateMany({ where: { id: questionId, userId, status: 'PENDING' }, data: { draftAnswer: null } })
+      .catch(() => this.logger.warn(`Không xóa được bản nháp câu trả lời (${questionId}).`));
   }
 
   async markFailed(job: ClaimedJob, code: string): Promise<void> {
@@ -127,7 +143,7 @@ export class QaWorkerService {
       if (fenced && !await this.jobs.holds(transaction, job)) throw new Error('LEASE_LOST');
       const saved = await transaction.question.updateMany({
         where: { id: questionId, userId: job.userId, status: 'PENDING' },
-        data: { status: result.status, errorCode: result.errorCode, answer: null, promptVersion: QA_PROMPT_VERSION },
+        data: { status: result.status, errorCode: result.errorCode, answer: null, draftAnswer: null, promptVersion: QA_PROMPT_VERSION },
       });
       if (saved.count) {
         await transaction.$executeRaw`

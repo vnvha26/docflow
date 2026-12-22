@@ -19,7 +19,7 @@ before(async () => {
   db = new PGlite({ extensions: { vector, pg_trgm } });
   const dirs = (await readdir(MIGRATIONS, { withFileTypes: true }))
     .filter((d) => d.isDirectory()).map((d) => d.name).sort();
-  assert.equal(dirs.length, 24);
+  assert.equal(dirs.length, 25);
   for (const dir of dirs) await db.exec(await readFile(new URL(`${dir}/migration.sql`, MIGRATIONS), 'utf8'));
   await db.exec(`INSERT INTO "DocumentType" ("code","name","pathTemplate","fieldSchema")
                  VALUES ('RENTAL_CONTRACT','Hợp đồng thuê nhà','Hợp đồng/Thuê nhà/{year}','{"type":"object"}')`);
@@ -855,6 +855,21 @@ test('Q&A: turns are ordered, one pending per conversation, answers carry citati
   await db.query(`DELETE FROM "Conversation" WHERE "id" = $1`, [conversation]);
   const { count } = await one(`SELECT count(*)::int AS count FROM "Question" WHERE "userId" = $1`, [a.user]);
   assert.equal(count, 0, 'deleting a conversation removes its turns');
+});
+
+test('Q&A: at most three pinned documents, and a draft answer only while the turn is pending', async () => {
+  const a = await seedUser('a');
+  const conversation = await id(`INSERT INTO "Conversation" ("userId","title") VALUES ($1,'Ghim')`, [a.user]);
+  const insert = `INSERT INTO "Question" ("userId","conversationId","turnNumber","question","pinnedDocumentIds","draftAnswer") VALUES ($1,$2,$3,'Hỏi gì?',$4,$5)`;
+  const four = Array.from({ length: 4 }, () => crypto.randomUUID());
+  await rejects(insert, [a.user, conversation, 1, four, null], 'Question_pinnedDocumentIds_check');
+  await rejects(insert, [a.user, conversation, 1, [a.doc, null], null], 'Question_pinnedDocumentIds_check');
+  await rejects(insert, [a.user, conversation, 1, [], 'x'.repeat(8_001)], 'Question_draftAnswer_check');
+  const question = await id(insert, [a.user, conversation, 1, [a.doc], 'Đang soạn']);
+  await rejects(`UPDATE "Question" SET "status" = 'FAILED', "errorCode" = 'AI_UNAVAILABLE' WHERE "id" = $1`, [question], 'Question_draftAnswer_check');
+  await db.query(`UPDATE "Question" SET "status" = 'FAILED', "errorCode" = 'AI_UNAVAILABLE', "draftAnswer" = NULL WHERE "id" = $1`, [question]);
+  const { count } = await one(`SELECT count(*)::int AS count FROM "Question" WHERE "pinnedDocumentIds" && ARRAY[$1::uuid]`, [a.doc]);
+  assert.equal(count, 1);
 });
 
 test('Q&A: conversations and questions go with the account', async () => {

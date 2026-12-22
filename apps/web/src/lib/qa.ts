@@ -15,6 +15,8 @@ export interface Citation {
   quote: string;
 }
 
+export interface PinnedDocument { id: string; title: string }
+
 export interface Turn {
   id: string;
   conversationId: string;
@@ -27,6 +29,8 @@ export interface Turn {
   errorCode: string | null;
   createdAt: string;
   answeredAt: string | null;
+  draft?: string | null;
+  pinnedDocuments?: PinnedDocument[];
 }
 
 export interface ScopeInfo {
@@ -57,11 +61,14 @@ export interface NewConversation {
   documentId?: string;
   docType?: string;
   folderId?: string;
+  documentIds?: string[];
 }
 
 export const MAX_QUESTION = 1_000;
 export const MIN_QUESTION = 2;
 export const POLL_MS = 1_200;
+export const DRAFT_POLL_MS = 450;
+export const MAX_PINNED = 3;
 export const ASK_OPEN = 'docflow:ask-open';
 
 export interface AskOpenDetail { documentId?: string; conversationId?: string }
@@ -193,6 +200,41 @@ export function questionError(text: string): string | null {
   return null;
 }
 
+export interface Mention { start: number; end: number; query: string }
+
+export function mentionAt(text: string, caret: number): Mention | null {
+  const before = text.slice(0, caret);
+  const match = /(^|\s)@([^\s@]{0,40})$/u.exec(before);
+  if (!match) return null;
+  const start = caret - match[2].length - 1;
+  return { start, end: caret, query: match[2] };
+}
+
+export function removeMention(text: string, mention: Mention): string {
+  const head = text.slice(0, mention.start).replace(/\s+$/, '');
+  const tail = text.slice(mention.end).replace(/^\s+/, '');
+  return head && tail ? `${head} ${tail}` : head || tail;
+}
+
+const foldTitle = (value: string) => value.normalize('NFD').toLowerCase().replace(/đ/g, 'd').replace(MARKS, '').replace(/[-_.]+/g, ' ');
+
+export function matchesMention(title: string, query: string): boolean {
+  const wanted = foldTitle(query).trim();
+  return !wanted || foldTitle(title).includes(wanted);
+}
+
+export function pinDocument(pinned: readonly PinnedDocument[], next: PinnedDocument): PinnedDocument[] {
+  if (pinned.some((item) => item.id === next.id) || pinned.length >= MAX_PINNED) return [...pinned];
+  return [...pinned, next];
+}
+
+export function draftText(draft: string | null | undefined): string {
+  return (draft ?? '')
+    .replace(/\s*\[\s*S?\d{1,2}(?:\s*[,;]\s*S?\d{1,2})*\s*\]/gi, '')
+    .replace(/\s*\[[S\d,;\s]*$/i, '')
+    .trimStart();
+}
+
 export const isWaiting = (turns: readonly Pick<Turn, 'status'>[]) => turns.some((turn) => turn.status === 'PENDING');
 
 export function quotaLeft(quota: Quota | null): number | null {
@@ -222,8 +264,9 @@ export const qaApi = {
   create(userId: string, body: NewConversation) {
     return authClient.request<{ conversation: Conversation; turn: Turn }>('/conversations', json('POST', body), { asUser: userId });
   },
-  send(userId: string, conversationId: string, question: string) {
-    return authClient.request<{ turn: Turn }>(`/conversations/${conversationId}/messages`, json('POST', { question }), { asUser: userId });
+  send(userId: string, conversationId: string, question: string, documentIds: readonly string[] = []) {
+    const body = documentIds.length ? { question, documentIds } : { question };
+    return authClient.request<{ turn: Turn }>(`/conversations/${conversationId}/messages`, json('POST', body), { asUser: userId });
   },
   turn(userId: string, questionId: string) {
     return authClient.request<{ turn: Turn }>(`/questions/${questionId}`, {}, { asUser: userId });

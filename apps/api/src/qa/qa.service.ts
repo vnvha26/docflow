@@ -38,6 +38,8 @@ export interface TurnView {
   errorCode: string | null;
   createdAt: Date;
   answeredAt: Date | null;
+  draft: string | null;
+  pinnedDocuments: { id: string; title: string }[];
 }
 
 export interface ScopeView {
@@ -62,7 +64,7 @@ export interface Quota { used: number; limit: number; windowMinutes: number }
 
 const TURN_SELECT = {
   id: true, conversationId: true, turnNumber: true, question: true, status: true, answer: true, citations: true,
-  retrievalMode: true, errorCode: true, createdAt: true, answeredAt: true,
+  retrievalMode: true, errorCode: true, createdAt: true, answeredAt: true, draftAnswer: true, pinnedDocumentIds: true,
 } satisfies Prisma.QuestionSelect;
 
 const CONVERSATION_SELECT = {
@@ -80,12 +82,14 @@ function citationsOf(raw: Prisma.JsonValue): QuestionCitation[] {
     .map((item) => item as unknown as QuestionCitation) : [];
 }
 
-export function toTurn(row: TurnRow): TurnView {
+export function toTurn(row: TurnRow, titles: ReadonlyMap<string, string> = new Map()): TurnView {
   return {
     id: row.id, conversationId: row.conversationId, turnNumber: row.turnNumber, question: row.question, status: row.status,
     answer: row.answer, citations: citationsOf(row.citations),
     retrievalMode: row.retrievalMode === 'hybrid' || row.retrievalMode === 'keyword' ? row.retrievalMode : null,
     errorCode: row.errorCode, createdAt: row.createdAt, answeredAt: row.answeredAt,
+    draft: row.status === 'PENDING' ? row.draftAnswer ?? null : null,
+    pinnedDocuments: (row.pinnedDocumentIds ?? []).flatMap((id) => (titles.has(id) ? [{ id, title: titles.get(id)! }] : [])),
   };
 }
 
@@ -155,6 +159,25 @@ export class QaService {
     return { scope, ...none, folderId: body.folderId };
   }
 
+  private async turns(db: Tx | PrismaService, userId: string, rows: readonly TurnRow[]): Promise<TurnView[]> {
+    const ids = [...new Set(rows.flatMap((row) => row.pinnedDocumentIds ?? []))];
+    const documents = ids.length
+      ? await db.document.findMany({ where: { userId, id: { in: ids }, deletedAt: null, purgedAt: null }, select: { id: true, title: true } })
+      : [];
+    const titles = new Map(documents.map((document) => [document.id, document.title]));
+    return rows.map((row) => toTurn(row, titles));
+  }
+
+  private async pins(tx: Tx, userId: string, scope: QuestionScope, ids: readonly string[] | undefined): Promise<string[]> {
+    const wanted = [...new Set(ids ?? [])];
+    if (!wanted.length) return [];
+    if (scope === 'DOCUMENT') throw fieldError('documentIds', 'Cuộc trò chuyện về một tài liệu không ghim thêm tài liệu khác được.');
+    const documents = await tx.document.findMany({ where: { userId, id: { in: wanted }, purgedAt: null }, select: { id: true, deletedAt: true } });
+    if (documents.length !== wanted.length) throw new NotFoundException('Không tìm thấy tài liệu được ghim.');
+    if (documents.some((document) => document.deletedAt)) throw new ConflictException('Tài liệu được ghim đang ở Thùng rác.');
+    return wanted;
+  }
+
   private async scopeLabels(rows: ConversationRow[]): Promise<Map<string, string>> {
     const codes = [...new Set(rows.flatMap((row) => (row.docType ? [row.docType] : [])))];
     if (!codes.length) return new Map();
@@ -190,13 +213,14 @@ export class QaService {
     const { conversationId, turn } = await this.prisma.$transaction(async (tx) => {
       await this.lock(tx, userId);
       const target = await this.scopeTarget(tx, userId, body);
+      const pinnedDocumentIds = await this.pins(tx, userId, target.scope, body.documentIds);
       await this.assertQuota(tx, userId);
       const conversation = await tx.conversation.create({ data: { userId, title: conversationTitle(body.question), ...target }, select: { id: true } });
       const question = await tx.question.create({
-        data: { userId, conversationId: conversation.id, turnNumber: 1, question: body.question }, select: TURN_SELECT,
+        data: { userId, conversationId: conversation.id, turnNumber: 1, question: body.question, pinnedDocumentIds }, select: TURN_SELECT,
       });
       await queueAnswer(tx, this.jobs, userId, question.id);
-      return { conversationId: conversation.id, turn: toTurn(question) };
+      return { conversationId: conversation.id, turn: (await this.turns(tx, userId, [question]))[0] };
     });
     return { conversation: await this.conversation(userId, conversationId), turn };
   }
@@ -226,7 +250,7 @@ export class QaService {
     const rows = await this.prisma.question.findMany({
       where: { userId, conversationId: id }, orderBy: { turnNumber: 'desc' }, take: MAX_TURNS + 1, select: TURN_SELECT,
     });
-    return { conversation, turns: rows.slice(0, MAX_TURNS).reverse().map(toTurn), truncated: rows.length > MAX_TURNS };
+    return { conversation, turns: await this.turns(this.prisma, userId, rows.slice(0, MAX_TURNS).reverse()), truncated: rows.length > MAX_TURNS };
   }
 
   async rename(userId: string, id: string, title: string): Promise<ConversationView> {
@@ -253,7 +277,7 @@ export class QaService {
         AND "payload"->>'questionId' = ANY(${questionIds}::text[])`;
   }
 
-  private async assertScopeLive(tx: Tx, userId: string, conversationId: string): Promise<void> {
+  private async assertScopeLive(tx: Tx, userId: string, conversationId: string): Promise<QuestionScope> {
     const row = await tx.conversation.findFirst({
       where: { id: conversationId, userId },
       select: { scope: true, document: { select: { deletedAt: true, purgedAt: true } }, folder: { select: { deletedAt: true, purgedAt: true } } },
@@ -265,28 +289,30 @@ export class QaService {
     if (row.scope === 'FOLDER' && (!row.folder || row.folder.deletedAt || row.folder.purgedAt)) {
       throw new ConflictException('Thư mục của cuộc trò chuyện này đang ở Thùng rác hoặc đã bị xóa.');
     }
+    return row.scope;
   }
 
   async send(userId: string, conversationId: string, body: MessageDto): Promise<{ turn: TurnView }> {
     return this.prisma.$transaction(async (tx) => {
       await this.lock(tx, userId);
-      await this.assertScopeLive(tx, userId, conversationId);
+      const scope = await this.assertScopeLive(tx, userId, conversationId);
       if (await tx.question.count({ where: { userId, conversationId, status: 'PENDING' } })) throw new ConflictException(STILL_ANSWERING);
+      const pinnedDocumentIds = await this.pins(tx, userId, scope, body.documentIds);
       await this.assertQuota(tx, userId);
       const last = await tx.question.aggregate({ where: { conversationId, userId }, _max: { turnNumber: true } });
       const question = await tx.question.create({
-        data: { userId, conversationId, turnNumber: (last._max.turnNumber ?? 0) + 1, question: body.question }, select: TURN_SELECT,
+        data: { userId, conversationId, turnNumber: (last._max.turnNumber ?? 0) + 1, question: body.question, pinnedDocumentIds }, select: TURN_SELECT,
       });
       await tx.conversation.updateMany({ where: { id: conversationId, userId }, data: { updatedAt: new Date() } });
       await queueAnswer(tx, this.jobs, userId, question.id);
-      return { turn: toTurn(question) };
+      return { turn: (await this.turns(tx, userId, [question]))[0] };
     });
   }
 
   async turn(userId: string, questionId: string): Promise<{ turn: TurnView }> {
     const row = await this.prisma.question.findFirst({ where: { id: questionId, userId }, select: TURN_SELECT });
     if (!row) throw new NotFoundException(QUESTION_GONE);
-    return { turn: toTurn(row) };
+    return { turn: (await this.turns(this.prisma, userId, [row]))[0] };
   }
 
   async retry(userId: string, questionId: string): Promise<{ turn: TurnView }> {
@@ -302,13 +328,13 @@ export class QaService {
         where: { id: questionId },
         data: {
           status: 'PENDING', answer: null, errorCode: null, answeredAt: null, citations: [], citedDocumentIds: [],
-          rewrittenQuery: null, retrievalMode: null, model: null, latencyMs: null, promptTokens: null, outputTokens: null,
+          rewrittenQuery: null, retrievalMode: null, model: null, latencyMs: null, promptTokens: null, outputTokens: null, draftAnswer: null,
         },
         select: TURN_SELECT,
       });
       await tx.conversation.updateMany({ where: { id: row.conversationId, userId }, data: { updatedAt: new Date() } });
       await queueAnswer(tx, this.jobs, userId, questionId);
-      return { turn: toTurn(question) };
+      return { turn: (await this.turns(tx, userId, [question]))[0] };
     });
   }
 }

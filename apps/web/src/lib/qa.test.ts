@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { citationLink, citationPage, errorText, isWaiting, mergeTurn, questionError, quoteRange, quotaLeft, scopeText, sourcesSummary, splitAnswer } from './qa.ts';
+import {
+  MAX_PINNED, citationLink, citationPage, draftText, errorText, isWaiting, matchesMention, mentionAt, mergeTurn, pinDocument, questionError, quoteRange, quotaLeft,
+  removeMention, scopeText, sourcesSummary, splitAnswer,
+} from './qa.ts';
 import type { Citation, Turn } from './qa.ts';
 
 const citation: Citation = {
@@ -80,4 +83,43 @@ test('collapsed sources show the count and up to two distinct titles', () => {
   assert.equal(sourcesSummary([{ documentTitle: 'hoa-don-dien.txt' }, { documentTitle: 'hoa-don-dien.txt' }, { documentTitle: 'nuoc.txt' }]), '3 nguồn trích dẫn · hoa-don-dien.txt, nuoc.txt');
   assert.equal(sourcesSummary([{ documentTitle: 'a' }, { documentTitle: 'b' }, { documentTitle: 'c' }, { documentTitle: 'd' }]), '4 nguồn trích dẫn · a, b +2');
   assert.equal(sourcesSummary([{ documentTitle: 'x'.repeat(40) }]), `1 nguồn trích dẫn · ${'x'.repeat(27)}…`);
+});
+
+test('mentionAt finds the @ token right before the caret only', () => {
+  assert.deepEqual(mentionAt('So sánh @hop', 12), { start: 8, end: 12, query: 'hop' });
+  assert.deepEqual(mentionAt('@', 1), { start: 0, end: 1, query: '' });
+  assert.equal(mentionAt('email a@b.vn', 12), null);
+  assert.equal(mentionAt('So sánh @hop dong', 17), null);
+  assert.deepEqual(mentionAt('So sánh @hop dong', 12), { start: 8, end: 12, query: 'hop' });
+});
+
+test('removeMention drops the token and joins the rest with one space', () => {
+  assert.equal(removeMention('So sánh @hop với', { start: 8, end: 12, query: 'hop' }), 'So sánh với');
+  assert.equal(removeMention('@hop', { start: 0, end: 4, query: 'hop' }), '');
+});
+
+test('matchesMention ignores accents, case and separators', () => {
+  assert.equal(matchesMention('Hợp-đồng thuê nhà.pdf', 'hop dong'), true);
+  assert.equal(matchesMention('Hóa đơn điện', 'nuoc'), false);
+  assert.equal(matchesMention('Bất kỳ', ''), true);
+});
+
+test('pinDocument skips duplicates and stops at the limit', () => {
+  let pinned = pinDocument([], { id: 'a', title: 'A' });
+  pinned = pinDocument(pinned, { id: 'a', title: 'A' });
+  assert.equal(pinned.length, 1);
+  for (let index = 0; index < MAX_PINNED + 2; index++) pinned = pinDocument(pinned, { id: `x${index}`, title: 'X' });
+  assert.equal(pinned.length, MAX_PINNED);
+});
+
+test('draftText hides citation marks, including a half-written one', () => {
+  assert.equal(draftText('Tiền điện là 612.300 đồng [1]. Hạn [2'), 'Tiền điện là 612.300 đồng. Hạn');
+  assert.equal(draftText(null), '');
+});
+
+test('draftText hides the raw [S1] source codes the model writes while streaming', () => {
+  assert.equal(draftText('Tiền cọc là 16.000.000 đồng [S2]. Hạn trả [S1, S3] là ngày 5 [s4].'), 'Tiền cọc là 16.000.000 đồng. Hạn trả là ngày 5.');
+  assert.equal(draftText('Giá trị hợp đồng [S1][S2] và phạt [S1; S2]'), 'Giá trị hợp đồng và phạt');
+  for (const tail of [' [', ' [S', ' [S1', ' [S1,', ' [S1, S']) assert.equal(draftText(`Tiền điện là 612.300 đồng${tail}`), 'Tiền điện là 612.300 đồng');
+  assert.equal(draftText('Theo mục [Ghi chú] của tài liệu'), 'Theo mục [Ghi chú] của tài liệu');
 });

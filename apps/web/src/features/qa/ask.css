@@ -170,3 +170,20 @@
   .ask-popup-backdrop { display: block; position: fixed; inset: 0; z-index: 54; border: 0; background: #1a211d38; }
   .ask-popup { inset: 10px; right: 10px; bottom: 10px; width: auto; height: auto; border-radius: 16px; }
 }
+
+.ask-pins { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 14px 0; background: #ffffff; border-top: 1px solid var(--line); }
+.ask-pins + .ask-composer, .ask-mentions + .ask-composer { border-top: 0; }
+.ask-pin { display: inline-flex; align-items: center; gap: 5px; max-width: 260px; padding: 3px 4px 3px 8px; border: 1px solid #173c2e33; border-radius: 999px; background: #eef3ef; color: var(--forest); font-size: 12.5px; }
+.ask-pin > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ask-pin button { display: inline-grid; place-items: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: inherit; cursor: pointer; }
+.ask-pin button:hover { background: #173c2e1a; }
+.ask-mentions { margin: 0; padding: 6px; list-style: none; max-height: 220px; overflow-y: auto; background: #ffffff; border-top: 1px solid var(--line); }
+.ask-mentions button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 9px; border: 0; border-radius: 8px; background: transparent; color: var(--ink); font: inherit; font-size: 13.5px; text-align: left; cursor: pointer; }
+.ask-mentions button > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ask-mentions button:hover, .ask-mentions button.is-active { background: #eef3ef; color: var(--forest); }
+.ask-mentions-empty { padding: 8px 10px; font-size: 13px; color: var(--subtle); }
+.ask-pinned-note { align-self: flex-end; margin: -4px 0 0; font-size: 11.5px; color: var(--subtle); }
+.ask-answer.is-draft { color: #3c4a43; }
+.ask-caret { display: inline-block; width: 7px; height: 1em; margin-left: 2px; vertical-align: -2px; background: var(--forest); opacity: .55; animation: ask-blink 1s steps(2, start) infinite; }
+@keyframes ask-blink { to { visibility: hidden; } }
+@media (prefers-reduced-motion: reduce) { .ask-caret { animation: none; } }
